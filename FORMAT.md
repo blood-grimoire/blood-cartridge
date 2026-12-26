@@ -255,3 +255,187 @@ The spike proves a loader window renders the character from the ledger.
 - The format is testnet only.
   No mainnet cartridge exists.
   No mainnet cartridge is authorized.
+
+---
+
+# Amendment — Version 1.1
+
+This amendment is appended.
+The text above stands unrewritten.
+Where this amendment and the text above disagree, this amendment governs.
+Aldric's version 1 trail derives under this amendment exactly as it
+derived under version 1.
+The backward-read proof is part of this amendment's evidence.
+
+## A1. Genesis, version 1.1
+
+A version 1.1 `genesis` record carries the character's rolled base stats
+and starting ability.
+Its `data` is
+`{"name": NAME, "class": CLASS, "stats": STATS, "ability": ABILITY}`.
+The keys of `data` appear in that order.
+STATS is an object with six keys in this order:
+`STR`, `DEX`, `VIT`, `INT`, `WIS`, `LUK`.
+Each value is an integer.
+The house rolled each value inside the published range for the class.
+Section A2 publishes the ranges.
+ABILITY is the class's starting ability name from Section A2.
+
+A genesis without `stats` is a version 1 genesis.
+It derives by the version 1 rules.
+The version 1 rules are the class base row of Section 6 and the class
+per-level row.
+Only the Knight has a version 1 base row.
+A statless genesis of another class derives with the Knight rows.
+The version 1 core did this for every class.
+Version 1.1 keeps that fallback.
+
+## A2. Classes, rolls, and per-level rows
+
+The format defines four classes.
+The house rolls each stat at issuance.
+A roll is an integer from the low end to the high end of the band,
+both ends included.
+
+| Class  | STR    | DEX    | VIT    | INT    | WIS    | LUK    | Ability    |
+|--------|--------|--------|--------|--------|--------|--------|------------|
+| Knight | 12–17  | 5–9    | 11–16  | 3–6    | 5–9    | 4–8    | Bulwark    |
+| Rogue  | 8–13   | 13–18  | 7–11   | 5–9    | 6–10   | 10–15  | Shadowstep |
+| Mage   | 4–7    | 7–11   | 6–10   | 13–18  | 10–14  | 5–9    | Ember      |
+| Cleric | 7–11   | 5–9    | 9–13   | 8–12   | 12–17  | 6–10   | Mend       |
+
+Each level above 1 adds the class per-level row.
+The row applies (level − 1) times.
+
+| Class  | STR | DEX | VIT | INT | WIS | LUK |
+|--------|-----|-----|-----|-----|-----|-----|
+| Knight | +2  | +1  | +2  | +0  | +1  | +0  |
+| Rogue  | +1  | +2  | +1  | +0  | +1  | +1  |
+| Mage   | +0  | +1  | +1  | +2  | +2  | +0  |
+| Cleric | +1  | +1  | +1  | +1  | +2  | +0  |
+
+The derivation is: sheet stat = base + per-level × (level − 1)
++ boss and item modifiers from Section 6.
+The base is the genesis roll for a version 1.1 genesis.
+The base is the class base row for a version 1 genesis.
+Experience and level follow Section 6 unchanged.
+
+The roll is house-rolled.
+The house generates each value with a cryptographic random source at
+issuance.
+The values stand inside the encrypted genesis entry.
+A loader verifies each rolled value inside its published band.
+A roll outside its band breaks the sheet's claim, and a loader must
+refuse the character.
+The fairness of the house's random source is not verifiable in
+version 1.1.
+A commit-reveal roll is named as future hardening.
+It is not built here.
+
+When the genesis carries an ability, the core prints one more line,
+`ABILITY <name>`, after the `CLASS` line.
+When it does not, the core output is the version 1 output, byte for byte.
+
+## A3. The session sheet
+
+A loader that opens a cartridge holds a session sheet.
+The session sheet holds: the wallet address, name, class, XP, level,
+the six stats, the ability, and the event count.
+The ability is the genesis ability.
+A version 1 genesis names no ability.
+For a version 1 character the session ability is the class's starting
+ability from Section A2.
+The session sheet lives in page memory only.
+Closing or locking the loader clears the session sheet.
+The sheet is never persisted unencrypted.
+The signature is never retained after key derivation.
+
+## A4. The STAT→GAME mapping (Major Blood)
+
+This section binds the game Bloodhook Defense.
+The table is the law for the game and for any verifier.
+The mapping applies only when a session sheet exists.
+With no session sheet, the game runs exactly as before this amendment.
+The character modifies the run.
+The game does not change for the characterless.
+
+| Source | Game effect |
+|--------|-------------|
+| VIT | Hull points: full hull = 80 + 2 × VIT |
+| STR | Shot damage: 0.6 + 0.04 × STR, plus +1 per shop damage level |
+| DEX | Fire rate × (0.85 + 0.025 × DEX), on top of the shop rate |
+| DEX | Keyboard sight speed × (0.85 + 0.025 × DEX) |
+| LUK | Critical chance: (2 + LUK) percent per shot hit, double damage |
+| LUK | Pay bonus: a docked green pays amount + floor(amount × LUK / 100) extra |
+| INT | Ability power: Ember burn, Bulwark charges, Mend rate |
+| WIS | Ability cooldown: Bulwark re-arm, Shadowstep dash |
+
+The abilities in game terms:
+
+- Bulwark (Knight). The shield holds charges.
+  Max charges = 1 + floor(INT / 12).
+  The shield starts full at run start.
+  A red or whale dock with charges above 0 consumes one charge and
+  deals no damage.
+  A shielded dock does not count as a leak.
+  One charge re-arms every max(45 − WIS, 20) seconds of play.
+- Shadowstep (Rogue). A dash verb moves the sight to the opposite lane:
+  aim x becomes 70 from the left half, 30 from the right half.
+  Dash cooldown = max(10 − WIS / 2, 4) seconds.
+- Ember (Mage). A shot hit ignites the hook for 3 seconds.
+  Burn damage = 0.2 + 0.05 × INT per second.
+  A burn kill resolves like a shot kill.
+- Mend (Cleric). During play, hull regenerates
+  0.15 + 0.04 × INT per second, up to full hull.
+  Mend and Ember are continuous and have no cooldown.
+  WIS governs the two cooldowns above.
+
+## A5. Runs, claims, and rewards
+
+A run is a seed, a character config or none, and an ordered input log.
+The input log entries are:
+`["s", dt, aim_x, aim_y, firing]` for one core step,
+`["n"]` for the next verb,
+`["b", which]` for a shop buy,
+`["d"]` for a dash.
+`dt` is the exact step seconds handed to the core.
+
+A claim is one JSON object:
+`{"v":1,"kind":"majorblood-claim","player":ADDRESS,"seed":N,
+"config":CONFIG or null,"steps":[...],"result":RESULT}`.
+CONFIG is `{"class":CLASS,"ability":ABILITY,"level":N,
+"STR":n,"DEX":n,"VIT":n,"INT":n,"WIS":n,"LUK":n}`.
+RESULT is `{"score":N,"waves_cleared":N,"greens_docked":N,
+"reds_killed":N,"whales_killed":N}`.
+`waves_cleared` counts waves ended, that is, entries into the shop.
+
+The house re-simulates the run with the deterministic core.
+The house uses the config it derives from the player's own trail.
+The claim's config is a cross-check, never the source.
+The five result fields must match the re-simulation exactly.
+A mismatch is a refusal.
+The house records the refusal and issues nothing.
+
+Rewards land as game-issued entries, chained in order:
+one `xp_gain` entry with xp = 10 × waves_cleared + 2 × greens_docked,
+then one `boss_kill` entry per whale killed, each
+`{"xp": 25, "boss": "The Whale"}`.
+A run that earns zero total issues no entries.
+
+## A6. Creation
+
+A player starts a character in the loader.
+The player gives a name, a class, a wallet address, and the signature
+over the fixed message of Section 5.
+The loader builds a creation request:
+`{"v":1,"kind":"bloodcart-create","name":NAME,"class":CLASS,
+"player":ADDRESS,"signature":HEX}`.
+The request travels to the house out of band.
+The house rolls the stats, builds the genesis, encrypts it under the
+key the signature derives, and issues it as a game-issued Payment to
+the player's address.
+The character exists from that ledger moment.
+In this build the house is a runner script on the court's bench.
+The production house is the Bloodlock judge service.
+The runner is its stand-in, and the record says so.
+A networked house endpoint is future work.

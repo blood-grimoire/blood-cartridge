@@ -16,8 +16,8 @@ FIXED_MESSAGE = b"BLOODCART-KEY v1"
 ZERO_PREV = "0" * 64
 
 
-def load_lab():
-    with open(LAB_PATH) as f:
+def load_lab(path=None):
+    with open(path or LAB_PATH) as f:
         return json.load(f)
 
 
