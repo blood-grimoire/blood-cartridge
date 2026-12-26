@@ -32,6 +32,7 @@ if (cfg) {
 for (const step of claim.steps) {
   if (step === "n") { X.bh_next(h); continue; }
   if (step === "d") { X.bh_dash(h); continue; }
+  if (step === "r") { X.bh_retire(h); continue; }
   if (!Array.isArray(step)) throw new Error("bad step: " + JSON.stringify(step));
   if (step[0] === "b") X.bh_buy(h, step[1]);
   else if (step[0] === "d") X.bh_dash(h);

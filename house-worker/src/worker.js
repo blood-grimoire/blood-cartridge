@@ -608,6 +608,7 @@ async function replay(claim) {
   for (const step of claim.steps) {
     if (step === "n") { Xe.bh_next(h); continue; }
     if (step === "d") { Xe.bh_dash(h); continue; }
+    if (step === "r") { Xe.bh_retire(h); continue; }
     if (!Array.isArray(step)) throw new Error("bad step: " + JSON.stringify(step));
     if (step[0] === "b") Xe.bh_buy(h, step[1]);
     else if (step[0] === "d") Xe.bh_dash(h);

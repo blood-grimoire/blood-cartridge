@@ -380,3 +380,52 @@ character was created):
   left to expire unsigned — nothing signed, nothing
   submitted).
 - `GET /` → service bloodcart-house, active profile mainnet.
+
+---
+
+## Major Blood session-claim build — 2026-12-26
+
+The house change is minimal: the claim replay learns the FORMAT
+A5 retire step `"r"` (one line in `replay()`), and the game core
+bound at deploy time gains the `bh_retire` verb. Rollback of the
+pre-change source: `rollbacks/2026-12-26-pre-sessionclaim/`.
+`deploy.py --write --network mainnet --route`: worker upload
+success, NETWORK = mainnet, house.bloodgrimoire.com attached.
+
+Read-only probes after the deploy (no mainnet writes of any kind):
+
+- `GET /sheet` (mainnet) for Terramike
+  rfYZ17wwhA4Be23fw8zthVmQQnrcdDRi52 → verdict "ok": 925 XP,
+  LEVEL 5, EVENTS 27 — the mainnet trail exactly as its owner
+  left it.
+- `GET /sheet` (testnet) for Doorprobe
+  rH7ss8scJdkD5h27ghpjNyKV1pNCzsPpRV → verdict "ok": XP 0,
+  LEVEL 1, EVENTS 1 (the rehearsal baseline).
+
+### Live rehearsal — the full loop on testnet
+
+The desktop loader's half stands in shipped code (the loader
+publishes `window.__sosHouseSession` on sign-in success and
+clears it on lock and on window close). The game half was driven
+end to end in a DOM harness running the REAL embed host and the
+REAL new core, with Doorprobe's sheet and a lab-minted session
+(the established rehearsal pattern; the token was minted
+in-process from the lab-held secret and never printed):
+
+- The session sheet applied (Doorprobe, Mage, Ember, lvl 1); the
+  retire bar stood during play.
+- Passive play to 2 docked greens, then **Retire** at wave 1:
+  the claim log ran 912 steps and ends in `"r"`; the claim's
+  result read {score 10, waves_cleared 0, greens_docked 2,
+  reds_killed 0, whales_killed 0}.
+- **Claim XP from the house** was offered in the claim panel and
+  clicked. The house re-simulated the retired run and answered
+  `issued`: "Reward written to the ledger: XP 0 → 4 (level 1)".
+- The xp_gain landed on the testnet trail: tx
+  `935F7EB801F31B232E0F232372896577A64282E4C4D3ECD3A9FCA343F68EE7E6`,
+  ledger 819148, xp 4 — exactly 2 × the 2 docked greens.
+  Doorprobe's sheet after: XP 4, EVENTS 2.
+- Independent agreement: `tools/claimcheck.mjs` replayed the
+  same claim through the lab path and printed the identical
+  result — the retired run replays exactly in both replay
+  implementations.

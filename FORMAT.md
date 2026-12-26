@@ -792,3 +792,26 @@ A loader that meets a plaintext trail reads it with no
 credential.
 A loader that meets an encrypted trail uses the earlier paths
 and labels them as what they are: the lab paths.
+
+# Amendment — A5 step vocabulary: the retire entry (2026-12-26)
+
+This amendment is appended.
+The text above stands unrewritten, including Section A5.
+Where this amendment and the earlier text disagree, this
+amendment governs.
+
+Section A5's input log gains one entry kind:
+`"r"` for a retire.
+A retire is the player ending the run on purpose, from play
+or from the shop.
+The core moves the run to its over phase at that exact point
+in the log; the tallies stand as they are, no randomness is
+consumed, and no tally moves.
+A claim whose log ends in a retire is an ordinary claim:
+the house re-simulates the log, the retire included, and
+the five result fields must match exactly, as A5 states.
+A log that never carries a retire replays exactly as it did
+before this amendment — the retire verb is never invoked on
+such a log, and the characterless and character paths are
+byte-identical to the pre-amendment core, proven over
+54,184 scripted operations at the amendment's build.
