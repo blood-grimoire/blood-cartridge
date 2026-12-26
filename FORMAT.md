@@ -815,3 +815,104 @@ before this amendment — the retire verb is never invoked on
 such a log, and the characterless and character paths are
 byte-identical to the pre-amendment core, proven over
 54,184 scripted operations at the amendment's build.
+
+# Amendment — Claim config heights: prefix verification (2026-12-26)
+
+This amendment is appended.
+The text above stands unrewritten, including Sections A5,
+C5, and C7.
+Where this amendment and the earlier text disagree, this
+amendment governs.
+
+## D1. The defect this amendment answers
+
+A claim's config is derived from the player's trail at the
+height the trail had when the sheet was read.
+Reward entries land one by one — the `xp_gain` first, its
+`boss_kill` entries after — so a sheet read while a previous
+claim's entries were still landing is the sheet of a PREFIX
+of the trail.
+Section C7's cross-check compared the claimed config against
+the derivation of the trail as it stood at claim time.
+That target moves while entries land, and the gate refused
+an honest run before any replay ran:
+on 2026-12-26 a mainnet claim ran under the sheet of a
+46-event prefix (STR 93, VIT 56 — one `boss_kill` short) and
+was refused against the 47-event derivation (STR 95,
+VIT 57), the gate naming STR, the first differing stat.
+The run was honest; the sheet was a legitimate derivation
+of a real prefix; only the comparison was wrong.
+Sim drift was ruled out by the diagnosis: the house replay
+drives the same core the client runs, and same-config
+replays are bit-identical.
+
+## D2. The height field
+
+A claim MAY carry `height`: the number of entries in the
+trail the claim's config was derived from — the `events`
+count of the session sheet the game applied (Section A3).
+The game stamps it from the sheet it applied to the run.
+The loader stamps it onto a pasted claim that lacks one,
+from the sheet it holds open for that address; a stamp the
+game already made is never overwritten.
+A claim without `height` is a legacy claim under D3.
+The field is a claim field, not a record field: it never
+appears on the trail.
+
+## D3. Prefix verification at the house
+
+The config gate now verifies the claimed config against a
+prefix of the player's own trail, in this order, after the
+credential (session or ceremony) has verified and before
+any replay:
+
+- Stamped: the house derives the sheet from the first
+  `height` entries of the trail.
+  If that derivation's config equals the claimed config,
+  the claim proceeds and the replay runs under the claimed
+  config.
+- Unstamped, or stamped but not matching at its height:
+  the house derives the sheet at every prefix height.
+  The claim proceeds — under the claimed config — if and
+  only if the claimed config is the derivation of at least
+  one prefix.
+  Every matching prefix derives that same config by
+  construction, so the verified config is unique; the
+  matched heights are reported in the verdict
+  (`config_check`) and in the refusal record of D4.
+- A config that is the derivation of NO prefix of the
+  player's trail is refused, exactly as before this
+  amendment.
+  The refusal names the first stat, in the sheet's config
+  order, at which the claimed config differs from the
+  full-trail derivation, and reports the derived configs
+  it was checked against.
+
+Section C7's sentence — the house "cross-checks the claim's
+config against it, never the reverse" — is read through
+this amendment: the cross-check is against the trail at the
+height the claim declares (or the unique prefix it matches),
+not only against the trail as it stands at claim time.
+Nothing else in C7 changes: the house still re-simulates
+the run, the five result fields must still match exactly,
+and rewards still land as A5 states.
+
+## D4. Refusal records
+
+Every claim refusal at the config gate or at the replay
+stage is recorded durably at the house (a KV ring, capped
+per network; the success path's logging is unchanged).
+A record carries: the timestamp, the player, the network,
+the door, the stage and the reason, the claimed config and
+the claimed height (or its absence), the derived configs
+the claim was checked against, the claimed result, the
+replayed result when a replay ran, and the step count with
+a SHA-256 of the steps payload.
+A record never carries the steps themselves — a long run's
+claim runs to roughly a million characters — and never a
+session, a signature, or a key.
+Before this amendment a refusal left no trace at the house,
+and the refusal this amendment answers had to be diagnosed
+from arithmetic alone.
+The log is read with `house-worker/read_refusals.py`; it has
+no public endpoint.

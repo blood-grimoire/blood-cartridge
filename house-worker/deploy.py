@@ -53,6 +53,27 @@ def multipart(fields, files):
     buf.write(f"--{b}--\r\n".encode())
     return buf.getvalue(), f"multipart/form-data; boundary={b}"
 
+KV_TITLE = "bloodcart-refusals"
+
+def ensure_kv_namespace(aid):
+    """The refusal log's KV namespace (FORMAT D): find it by title,
+    create it on a --write deploy when missing. Returns its id, or
+    None when it does not exist and this run may not create it (the
+    Worker tolerates an unbound REFUSAL_LOG — logging is durable
+    only once the namespace exists)."""
+    res = api("GET", f"/accounts/{aid}/storage/kv/namespaces?per_page=100")
+    for ns in res.get("result") or []:
+        if ns.get("title") == KV_TITLE:
+            return ns["id"]
+    if not WRITE:
+        print("KV namespace", KV_TITLE, "not found; not creating without --write")
+        return None
+    res = api("POST", f"/accounts/{aid}/storage/kv/namespaces",
+              json.dumps({"title": KV_TITLE}).encode())
+    ns = res.get("result") or {}
+    print("KV namespace created:", KV_TITLE, ns.get("id"))
+    return ns.get("id")
+
 WASM_PATH = os.path.expanduser(
     "~/workspace/grimoire-chapters/bloodhook-defense/dist/game.wasm")
 # At deploy time gamewasm.js is a shim re-exporting the uploaded
@@ -69,14 +90,20 @@ def main():
                   "application/javascript+module"))
     with open(WASM_PATH, "rb") as f:
         files.append(("game.wasm", "game.wasm", f.read(), "application/wasm"))
+    acct = api("GET", "/accounts")["result"][0]; aid = acct["id"]
+    print("account:", acct["name"], aid)
+    bindings = [{"name": "NETWORK", "type": "plain_text", "text": NETWORK}]
+    kv_id = ensure_kv_namespace(aid)
+    if kv_id:
+        bindings.append({"name": "REFUSAL_LOG", "type": "kv_namespace",
+                         "namespace_id": kv_id})
+        print("REFUSAL_LOG bound to KV namespace", KV_TITLE, kv_id)
     meta = json.dumps({
         "main_module": "worker.js",
         "compatibility_date": "2025-01-01",
-        "bindings": [{"name": "NETWORK", "type": "plain_text", "text": NETWORK}],
+        "bindings": bindings,
     })
     body, ctype = multipart([("metadata", meta, "application/json")], files)
-    acct = api("GET", "/accounts")["result"][0]; aid = acct["id"]
-    print("account:", acct["name"], aid)
     res = api("PUT", f"/accounts/{aid}/workers/scripts/{SCRIPT}", body, ctype)
     print("worker upload success:", res.get("success"), "| NETWORK =", NETWORK)
     # workers.dev test route

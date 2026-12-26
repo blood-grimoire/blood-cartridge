@@ -406,6 +406,99 @@ async function deriveSheet(records, plains) {
   };
 }
 
+// ---------------- claim config resolution (FORMAT D) ----------------
+// A claim declares the config its run ran under. That config was
+// derived from the player's trail AT SOME HEIGHT — the sheet the
+// game held when the run started. Reward entries land one by one
+// (the xp_gain first, its boss_kill entries after), so a sheet read
+// while a previous claim's entries were still landing is a PREFIX
+// sheet, and a gate that only accepts the config of the full trail
+// as it stands at claim time refuses honest runs (Terramike,
+// 2026-12-26: ran at the 46-event prefix STR 93 / VIT 56, refused
+// against the 47-event derivation STR 95 / VIT 57, before replay).
+// The gate therefore verifies the claimed config against a PREFIX
+// of the player's own trail: the prefix of the height the claim
+// declares (claim.height), or — for a height-less claim — every
+// prefix, accepting only when the claimed config is the derivation
+// of at least one of them (every matching prefix derives that same
+// config by construction, so the matched config is unique; the
+// matched heights are reported). A config that is the derivation
+// of NO prefix is refused exactly as before. The replay then runs
+// under the claimed (now verified) config.
+function configsEqual(derived, claimed) {
+  if (!derived || !claimed) return false;
+  for (const k of Object.keys(derived)) if (claimed[k] !== derived[k]) return false;
+  return true;
+}
+function firstConfigMismatch(derived, claimed) {
+  for (const k of Object.keys(derived || {}))
+    if (!claimed || claimed[k] !== derived[k]) return k;
+  return null;
+}
+async function resolveClaimConfig(records, plains, claimedConfig, claimedHeight) {
+  const sheet = await deriveSheet(records, plains);
+  if (!sheet.ok) return { ok: false, sheet };
+  let derivedAtHeight = null;
+  if (Number.isInteger(claimedHeight) && claimedHeight >= 1 && claimedHeight <= records.length) {
+    const atH = await deriveSheet(records.slice(0, claimedHeight), plains.slice(0, claimedHeight));
+    if (atH.ok) {
+      derivedAtHeight = atH.config;
+      if (configsEqual(atH.config, claimedConfig))
+        return { ok: true, sheet, config: claimedConfig, via: "height", heights: [claimedHeight], derivedAtHeight };
+    }
+  }
+  const heights = [];
+  for (let h = 1; h <= records.length; h++) {
+    const s = await deriveSheet(records.slice(0, h), plains.slice(0, h));
+    if (s.ok && configsEqual(s.config, claimedConfig)) heights.push(h);
+  }
+  if (heights.length)
+    return { ok: true, sheet, config: claimedConfig, via: "prefix", heights, derivedAtHeight };
+  return { ok: false, sheet, derivedAtHeight, heights };
+}
+
+// ---------------- refusal log (FORMAT D) ----------------
+// Every claim refusal at the config gate or the replay stage is
+// recorded: to the console log, and — when the REFUSAL_LOG KV
+// namespace is bound — durably there (ring-capped per network;
+// read with house-worker/read_refusals.py). A record carries the
+// claimed config and height, the derived configs it was checked
+// against, the claimed and replayed results, and the step count
+// with a SHA-256 of the steps payload — never the steps
+// themselves (a long run's claim runs to ~1M characters), never a
+// session, never a signature. Logging never changes a verdict:
+// every failure inside it is swallowed.
+const REFUSAL_LOG_CAP = 200;
+async function stepsDigest(steps) {
+  const arr = Array.isArray(steps) ? steps : [];
+  const bytes = X.ascii(JSON.stringify(arr));
+  return { count: arr.length, sha256: X.bytesToHex(await X.sha256(bytes)).toLowerCase() };
+}
+async function logRefusal(env, entry) {
+  try { console.log(JSON.stringify({ event: "claim-refused", ...entry })); } catch (e) { /* the log never breaks a verdict */ }
+  try {
+    if (!env || !env.REFUSAL_LOG) return;
+    const kv = env.REFUSAL_LOG;
+    const ts = new Date().toISOString();
+    const rand = X.bytesToHex(crypto.getRandomValues(new Uint8Array(4))).toLowerCase();
+    const key = "refusal:" + entry.network + ":" + entry.player + ":" + ts + ":" + rand;
+    await kv.put(key, JSON.stringify({ ts, ...entry }));
+    const indexKey = "index:" + entry.network;
+    let index = [];
+    try {
+      const raw = await kv.get(indexKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(parsed)) index = parsed;
+    } catch (e) { index = []; }
+    index.push(key);
+    while (index.length > REFUSAL_LOG_CAP) {
+      const old = index.shift();
+      try { await kv.delete(old); } catch (e) { /* ring trim is best-effort */ }
+    }
+    await kv.put(indexKey, JSON.stringify(index));
+  } catch (e) { /* the log never breaks a verdict */ }
+}
+
 // ---------------- reliable submission (RTS) ----------------
 // One submission, then watch THAT transaction to its fate.
 // Engine results at submit time split three ways:
@@ -766,6 +859,7 @@ async function doClaimV13(env, body) {
     player: body.player || body.address,
     seed: body.seed,
     config: body.config || null,
+    height: body.height != null ? body.height : null,
     steps: body.steps || body.inputs,
     result: body.result,
   };
@@ -785,19 +879,56 @@ async function doClaimV13(env, body) {
   const sheet = await deriveSheet(records, plains);
   if (!sheet.ok) return refuse("the trail does not open: " + sheet.reason);
 
+  // FORMAT D gate: verify the claimed config against the trail
+  // PREFIX it was derived at (see resolveClaimConfig), then replay
+  // under the claimed config. Session verification already preceded
+  // this gate (above), and the cap check preceded it too.
+  let replayConfig = sheet.config, configCheck = null;
   if (claim.config) {
-    for (const [k, v] of Object.entries(sheet.config))
-      if (claim.config[k] !== v)
-        return refuse("config mismatch on " + k, { derived: sheet.config, claimed: claim.config });
+    const res = await resolveClaimConfig(records, plains, claim.config, claim.height);
+    if (!res.ok) {
+      const k = firstConfigMismatch(sheet.config, claim.config) || "config";
+      await logRefusal(env, {
+        door: "signin-v1.3", stage: "config", network: profile.name, player: claim.player,
+        reason: "config mismatch on " + k,
+        claimed_config: claim.config, claimed_height: claim.height,
+        derived_config: sheet.config, derived_at_height: res.derivedAtHeight || null,
+        claimed_result: claim.result || null, replayed_result: null,
+        steps: await stepsDigest(claim.steps),
+      });
+      return refuse("config mismatch on " + k, { derived: sheet.config, claimed: claim.config,
+        claimed_height: claim.height, derived_at_height: res.derivedAtHeight || null });
+    }
+    replayConfig = res.config;
+    configCheck = { via: res.via, heights: res.heights };
   }
   let replayed;
-  try { replayed = await replay({ seed: claim.seed, config: sheet.config, steps: claim.steps }); }
-  catch (e) { return refuse("replay failed to run", { error: String(e && e.message || e).slice(0, 300) }); }
+  try { replayed = await replay({ seed: claim.seed, config: replayConfig, steps: claim.steps }); }
+  catch (e) {
+    await logRefusal(env, {
+      door: "signin-v1.3", stage: "replay", network: profile.name, player: claim.player,
+      reason: "replay failed to run", error: String(e && e.message || e).slice(0, 300),
+      claimed_config: claim.config || null, claimed_height: claim.height,
+      derived_config: sheet.config,
+      claimed_result: claim.result || null, replayed_result: null,
+      steps: await stepsDigest(claim.steps),
+    });
+    return refuse("replay failed to run", { error: String(e && e.message || e).slice(0, 300) });
+  }
   const claimedResult = {};
   for (const k of ["score", "waves_cleared", "greens_docked", "reds_killed", "whales_killed"])
     claimedResult[k] = parseInt(claim.result[k], 10);
-  if (JSON.stringify(replayed) !== JSON.stringify(claimedResult))
+  if (JSON.stringify(replayed) !== JSON.stringify(claimedResult)) {
+    await logRefusal(env, {
+      door: "signin-v1.3", stage: "replay", network: profile.name, player: claim.player,
+      reason: "replay mismatch",
+      claimed_config: claim.config || null, claimed_height: claim.height,
+      derived_config: sheet.config,
+      claimed_result: claimedResult, replayed_result: replayed,
+      steps: await stepsDigest(claim.steps),
+    });
     return refuse("replay mismatch", { claimed: claimedResult, replayed });
+  }
 
   capState.claims.set(claim.player, (capState.claims.get(claim.player) || 0) + 1);
   const xpGain = 10 * replayed.waves_cleared + 2 * replayed.greens_docked;
@@ -840,6 +971,7 @@ async function doClaimV13(env, body) {
     verdict: anyPending ? "pending" : (issued.length ? "issued" : "verified-no-rewards"),
     door: "signin-v1.3", network: profile.name, address: claim.player,
     replayed_result: replayed, issued, verification_basis: "signin-session",
+    ...(configCheck ? { config_check: configCheck } : {}),
     xp_before: sheet.xp, level_before: sheet.level,
     xp_after: anyPending ? null : (afterSheet.ok ? afterSheet.xp : null),
     level_after: anyPending ? null : (afterSheet.ok ? afterSheet.level : null),
@@ -942,6 +1074,7 @@ async function doClaim(env, body) {
     player: body.player || body.address,
     seed: body.seed,
     config: body.config || null,
+    height: body.height != null ? body.height : null,
     steps: body.steps || body.inputs,
     result: body.result,
   };
@@ -962,20 +1095,56 @@ async function doClaim(env, body) {
   const sheet = await deriveSheet(records, plains);
   if (!sheet.ok) return refuse("the trail does not open: " + sheet.reason);
 
+  // FORMAT D gate, as on the v1.3 path: the claimed config is
+  // verified against the trail prefix it was derived at, and the
+  // replay runs under the claimed config.
+  let replayConfig = sheet.config, configCheck = null;
   if (claim.config) {
-    for (const [k, v] of Object.entries(sheet.config))
-      if (claim.config[k] !== v)
-        return refuse("config mismatch on " + k, { derived: sheet.config, claimed: claim.config });
+    const res = await resolveClaimConfig(records, plains, claim.config, claim.height);
+    if (!res.ok) {
+      const k = firstConfigMismatch(sheet.config, claim.config) || "config";
+      await logRefusal(env, {
+        door: "legacy", stage: "config", network: profile.name, player: claim.player,
+        reason: "config mismatch on " + k,
+        claimed_config: claim.config, claimed_height: claim.height,
+        derived_config: sheet.config, derived_at_height: res.derivedAtHeight || null,
+        claimed_result: claim.result || null, replayed_result: null,
+        steps: await stepsDigest(claim.steps),
+      });
+      return refuse("config mismatch on " + k, { derived: sheet.config, claimed: claim.config,
+        claimed_height: claim.height, derived_at_height: res.derivedAtHeight || null });
+    }
+    replayConfig = res.config;
+    configCheck = { via: res.via, heights: res.heights };
   }
-  const replayClaim = { seed: claim.seed, config: sheet.config, steps: claim.steps };
+  const replayClaim = { seed: claim.seed, config: replayConfig, steps: claim.steps };
   let replayed;
   try { replayed = await replay(replayClaim); }
-  catch (e) { return refuse("replay failed to run", { error: String(e && e.message || e).slice(0, 300) }); }
+  catch (e) {
+    await logRefusal(env, {
+      door: "legacy", stage: "replay", network: profile.name, player: claim.player,
+      reason: "replay failed to run", error: String(e && e.message || e).slice(0, 300),
+      claimed_config: claim.config || null, claimed_height: claim.height,
+      derived_config: sheet.config,
+      claimed_result: claim.result || null, replayed_result: null,
+      steps: await stepsDigest(claim.steps),
+    });
+    return refuse("replay failed to run", { error: String(e && e.message || e).slice(0, 300) });
+  }
   const claimedResult = {};
   for (const k of ["score", "waves_cleared", "greens_docked", "reds_killed", "whales_killed"])
     claimedResult[k] = parseInt(claim.result[k], 10);
-  if (JSON.stringify(replayed) !== JSON.stringify(claimedResult))
+  if (JSON.stringify(replayed) !== JSON.stringify(claimedResult)) {
+    await logRefusal(env, {
+      door: "legacy", stage: "replay", network: profile.name, player: claim.player,
+      reason: "replay mismatch",
+      claimed_config: claim.config || null, claimed_height: claim.height,
+      derived_config: sheet.config,
+      claimed_result: claimedResult, replayed_result: replayed,
+      steps: await stepsDigest(claim.steps),
+    });
     return refuse("replay mismatch", { claimed: claimedResult, replayed });
+  }
 
   capState.claims.set(claim.player, (capState.claims.get(claim.player) || 0) + 1);
   const xpGain = 10 * replayed.waves_cleared + 2 * replayed.greens_docked;
@@ -1016,6 +1185,7 @@ async function doClaim(env, body) {
     verdict: anyPending ? "pending" : (issued.length ? "issued" : "verified-no-rewards"),
     network: profile.name, address: claim.player, replayed_result: replayed,
     issued, verification_basis: cred.basis,
+    ...(configCheck ? { config_check: configCheck } : {}),
     xp_before: sheet.xp, level_before: sheet.level,
     xp_after: anyPending ? null : (afterSheet.ok ? afterSheet.xp : null),
     level_after: anyPending ? null : (afterSheet.ok ? afterSheet.level : null),
