@@ -406,6 +406,49 @@ async function deriveSheet(records, plains) {
   };
 }
 
+// ---------------- reliable submission (RTS) ----------------
+// One submission, then watch THAT transaction to its fate.
+// Engine results at submit time split three ways:
+//   tes* — applied to the open ledger; validation is a formality.
+//   ter* — NOT final: the node has taken the transaction without
+//          applying it yet. terQUEUED is the named case: the
+//          transaction sits in the node's queue and may validate
+//          in any later ledger up to its LastLedgerSequence.
+//          (Terramike's genesis, 2026-12-26: submit answered
+//          terQUEUED, the house reported a refusal, and the
+//          transaction validated anyway — ledger 109258537,
+//          tesSUCCESS. The message was the only thing wrong.)
+//   anything else (tel/tem/tef/tec at submit) — rejected outright;
+//          the transaction was never taken and will never land.
+// An unknown outcome NEVER triggers a replacement submission:
+// the signed transaction is neither re-signed nor re-sent.
+// Outcomes: validated tesSUCCESS → {tx_hash, ledger_index};
+// validated with any other result → throw (final); the
+// LastLedgerSequence passing unvalidated → throw (final, the
+// transaction is dead); still inside its window when the
+// in-request watch ends → {pending: true, tx_hash, ...} and the
+// caller reports a pending state the loader can poll.
+async function submitAndWait(profile, signed, lastLedgerSequence) {
+  const sub = await X.rpc(profile.rpc, "submit", { tx_blob: signed.blob });
+  const engine = sub.engine_result || "";
+  if (!engine.startsWith("tes") && !engine.startsWith("ter"))
+    throw new Error("submit failed: " + (engine || JSON.stringify(sub).slice(0, 200)));
+  for (let i = 0; i < 60; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    const res = await X.rpc(profile.rpc, "tx", { transaction: signed.id, binary: false });
+    if (res.validated) {
+      const result = res.meta && res.meta.TransactionResult;
+      if (result !== "tesSUCCESS") throw new Error("tx validated with " + result);
+      return { tx_hash: signed.id, ledger_index: res.ledger_index };
+    }
+    const cur = await X.rpc(profile.rpc, "ledger_current", {});
+    if (cur.ledger_current_index > lastLedgerSequence)
+      throw new Error("tx expired unvalidated: LastLedgerSequence " + lastLedgerSequence +
+        " has passed and the transaction never validated — nothing was written");
+  }
+  return { pending: true, tx_hash: signed.id, last_ledger_sequence: lastLedgerSequence };
+}
+
 // ---------------- issuance ----------------
 async function houseKeypair(env, profile) {
   const seed = env[profile.seedEnv];
@@ -424,28 +467,18 @@ async function issueEntry(profile, kp, destination, keyBytes, record) {
   if (info.error || !info.account_data)
     throw new Error("house account is not funded/activated on " + profile.name + " (" + (info.error || "no account_data") + ")");
   const ledger = await X.rpc(profile.rpc, "ledger_current", {});
+  const lastLedgerSequence = ledger.ledger_current_index + 20;
   const tx = {
     TransactionType: 0, Flags: 2147483648,
     Sequence: info.account_data.Sequence,
-    LastLedgerSequence: ledger.ledger_current_index + 20,
+    LastLedgerSequence: lastLedgerSequence,
     Amount: "1", Fee: profile.feeDrops,
     Account: kp.address, Destination: destination,
     Memos: [{ Memo: { MemoType: MEMO_TYPE_HEX, MemoData: X.bytesToHex(envelope) } }],
   };
   const signed = await X.signTx(tx, kp);
-  const sub = await X.rpc(profile.rpc, "submit", { tx_blob: signed.blob });
-  if (!sub.engine_result || !sub.engine_result.startsWith("tes"))
-    throw new Error("submit failed: " + (sub.engine_result || JSON.stringify(sub).slice(0, 200)));
-  for (let i = 0; i < 30; i++) {
-    await new Promise((r) => setTimeout(r, 1000));
-    const res = await X.rpc(profile.rpc, "tx", { transaction: signed.id, binary: false });
-    if (res.validated) {
-      const engine = res.meta && res.meta.TransactionResult;
-      if (engine !== "tesSUCCESS") throw new Error("tx validated with " + engine);
-      return { type: record.type, xp: record.data.xp || 0, tx_hash: signed.id, ledger_index: res.ledger_index };
-    }
-  }
-  throw new Error("tx not validated within 30s");
+  const landed = await submitAndWait(profile, signed, lastLedgerSequence);
+  return { type: record.type, xp: record.data.xp || 0, ...landed };
 }
 
 // v1.3 issuance: the MemoData is the canonical record bytes
@@ -458,28 +491,18 @@ async function issueEntryPlain(profile, kp, destination, record, extraMemos = []
   if (info.error || !info.account_data)
     throw new Error("house account is not funded/activated on " + profile.name + " (" + (info.error || "no account_data") + ")");
   const ledger = await X.rpc(profile.rpc, "ledger_current", {});
+  const lastLedgerSequence = ledger.ledger_current_index + 20;
   const tx = {
     TransactionType: 0, Flags: 2147483648,
     Sequence: info.account_data.Sequence,
-    LastLedgerSequence: ledger.ledger_current_index + 20,
+    LastLedgerSequence: lastLedgerSequence,
     Amount: "1", Fee: profile.feeDrops,
     Account: kp.address, Destination: destination,
     Memos: memos,
   };
   const signed = await X.signTx(tx, kp);
-  const sub = await X.rpc(profile.rpc, "submit", { tx_blob: signed.blob });
-  if (!sub.engine_result || !sub.engine_result.startsWith("tes"))
-    throw new Error("submit failed: " + (sub.engine_result || JSON.stringify(sub).slice(0, 200)));
-  for (let i = 0; i < 30; i++) {
-    await new Promise((r) => setTimeout(r, 1000));
-    const res = await X.rpc(profile.rpc, "tx", { transaction: signed.id, binary: false });
-    if (res.validated) {
-      const engine = res.meta && res.meta.TransactionResult;
-      if (engine !== "tesSUCCESS") throw new Error("tx validated with " + engine);
-      return { type: record.type, xp: record.data.xp || 0, tx_hash: signed.id, ledger_index: res.ledger_index };
-    }
-  }
-  throw new Error("tx not validated within 30s");
+  const landed = await submitAndWait(profile, signed, lastLedgerSequence);
+  return { type: record.type, xp: record.data.xp || 0, ...landed };
 }
 
 // ---------------- Xaman access (v1.3 door) ----------------
@@ -710,6 +733,19 @@ async function doCreateV13(env, body) {
   const landed = await issueEntryPlain(profile, kp, address, record, [enrollMemo]);
   capState.creates.set(address, (capState.creates.get(address) || 0) + 1);
   capState.issued += 1;
+  if (landed.pending) {
+    // The submission stands on the ledger's queue. It is counted
+    // against the caps now, so nothing can race it while its fate
+    // is open, and the verdict is pending — never a refusal.
+    console.log(JSON.stringify({ event: "create-pending", door: "signin-v1.3", network: profile.name,
+      player: address, basis: "signin-session", tx_hash: landed.tx_hash }));
+    return json({
+      verdict: "pending", door: "signin-v1.3", network: profile.name,
+      tx_hash: landed.tx_hash, address, name, class: cls, ability: CLASS_ABILITY[cls], stats,
+      verification_basis: "signin-session",
+      note: "the genesis transaction is queued on the ledger; it has not been refused and must not be submitted again — the sheet appears when it validates",
+    });
+  }
   console.log(JSON.stringify({ event: "create", door: "signin-v1.3", network: profile.name,
     player: address, basis: "signin-session", tx_hash: landed.tx_hash }));
   return json({
@@ -782,23 +818,31 @@ async function doClaimV13(env, body) {
     let kp;
     try { kp = await houseKeypair(env, profile); }
     catch (e) { return refuse(e.message); }
-    for (const rec of newRecords) issued.push(await issueEntryPlain(profile, kp, claim.player, rec));
+    for (const rec of newRecords) {
+      const landedEntry = await issueEntryPlain(profile, kp, claim.player, rec);
+      issued.push(landedEntry);
+      // A queued entry holds the house sequence; later entries must
+      // not be submitted over it. Stop here and report pending.
+      if (landedEntry.pending) break;
+    }
     capState.issued += issued.length;
   }
+  const anyPending = issued.some((i) => i.pending);
   console.log(JSON.stringify({ event: "claim", door: "signin-v1.3", network: profile.name,
     player: claim.player, basis: "signin-session",
-    verdict: issued.length ? "issued" : "verified-no-rewards",
+    verdict: anyPending ? "pending" : (issued.length ? "issued" : "verified-no-rewards"),
     issued: issued.map((i) => i.tx_hash) }));
   const afterRaw = await fetchHouseTrail(profile, env, claim.player);
   const after = parsePlainTrail(afterRaw.entries);
   const afterSheet = after ? await deriveSheet(after.records, after.plains) : { ok: false };
   return json({
-    verdict: issued.length ? "issued" : "verified-no-rewards",
+    verdict: anyPending ? "pending" : (issued.length ? "issued" : "verified-no-rewards"),
     door: "signin-v1.3", network: profile.name, address: claim.player,
     replayed_result: replayed, issued, verification_basis: "signin-session",
     xp_before: sheet.xp, level_before: sheet.level,
-    xp_after: afterSheet.ok ? afterSheet.xp : null,
-    level_after: afterSheet.ok ? afterSheet.level : null,
+    xp_after: anyPending ? null : (afterSheet.ok ? afterSheet.xp : null),
+    level_after: anyPending ? null : (afterSheet.ok ? afterSheet.level : null),
+    ...(anyPending ? { note: "a reward transaction is queued on the ledger; it has not been refused and must not be submitted again — the sheet catches up when it validates" } : {}),
   });
 }
 
@@ -870,6 +914,15 @@ async function doCreate(env, body) {
   const landed = await issueEntry(profile, kp, address, cred.key, record);
   capState.creates.set(address, (capState.creates.get(address) || 0) + 1);
   capState.issued += 1;
+  if (landed.pending) {
+    console.log(JSON.stringify({ event: "create-pending", network: profile.name, player: address,
+      basis: cred.basis, tx_hash: landed.tx_hash }));
+    return json({
+      verdict: "pending", network: profile.name, tx_hash: landed.tx_hash,
+      address, name, class: cls, ability: CLASS_ABILITY[cls], stats, verification_basis: cred.basis,
+      note: "the genesis transaction is queued on the ledger; it has not been refused and must not be submitted again — the sheet appears when it validates",
+    });
+  }
   // Issuance log: verification basis only — no signature, no key.
   console.log(JSON.stringify({ event: "create", network: profile.name, player: address,
     basis: cred.basis, tx_hash: landed.tx_hash }));
@@ -943,21 +996,29 @@ async function doClaim(env, body) {
     let kp;
     try { kp = await houseKeypair(env, profile); }
     catch (e) { return refuse(e.message); }
-    for (const rec of newRecords) issued.push(await issueEntry(profile, kp, claim.player, cred.key, rec));
+    for (const rec of newRecords) {
+      const landedEntry = await issueEntry(profile, kp, claim.player, cred.key, rec);
+      issued.push(landedEntry);
+      // A queued entry holds the house sequence; later entries must
+      // not be submitted over it. Stop here and report pending.
+      if (landedEntry.pending) break;
+    }
     capState.issued += issued.length;
   }
+  const anyPending = issued.some((i) => i.pending);
   console.log(JSON.stringify({ event: "claim", network: profile.name, player: claim.player,
-    basis: cred.basis, verdict: issued.length ? "issued" : "verified-no-rewards",
+    basis: cred.basis, verdict: anyPending ? "pending" : (issued.length ? "issued" : "verified-no-rewards"),
     issued: issued.map((i) => i.tx_hash) }));
   const after = await fetchTrail(profile, claim.player, cred.key);
   const afterSheet = await deriveSheet(after.records, after.plains);
   return json({
-    verdict: issued.length ? "issued" : "verified-no-rewards",
+    verdict: anyPending ? "pending" : (issued.length ? "issued" : "verified-no-rewards"),
     network: profile.name, address: claim.player, replayed_result: replayed,
     issued, verification_basis: cred.basis,
     xp_before: sheet.xp, level_before: sheet.level,
-    xp_after: afterSheet.ok ? afterSheet.xp : null,
-    level_after: afterSheet.ok ? afterSheet.level : null,
+    xp_after: anyPending ? null : (afterSheet.ok ? afterSheet.xp : null),
+    level_after: anyPending ? null : (afterSheet.ok ? afterSheet.level : null),
+    ...(anyPending ? { note: "a reward transaction is queued on the ledger; it has not been refused and must not be submitted again — the sheet catches up when it validates" } : {}),
   });
 }
 

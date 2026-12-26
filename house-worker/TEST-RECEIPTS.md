@@ -286,3 +286,97 @@ player rBNJPLSZTsh7KQp1MVZCQZnJdU66cBZrXR (Mage "Mira"), genesis tx
 (ledger 815122), basis "ceremony-key". Loader-side check with the raw
 ceremony key: CHAIN valid, stats in Mage bands (STR 5, DEX 11, VIT 9,
 INT 18, WIS 14, LUK 7). The key itself is not recorded here.
+
+## terQUEUED pending fix — Reliable Transaction Submission (2026-12-26)
+
+Filed after Mike's tap-through: Terramike's genesis (mainnet tx
+`CE6CE75241996C898639C014C52DF680A33524F2D8C101AA95B95AA51E78F8EF`,
+ledger 109258537, tesSUCCESS, validated 2026-12-26 12:50:11 PM PT)
+was first reported by the loader as "The house refused: submit
+failed: terQUEUED." The submission had not failed — the node
+queued it (terQUEUED), the old submit path threw on any engine
+result not starting with "tes", and the transaction validated on
+its own shortly after. The character was never in danger; the
+message was wrong.
+
+The fix (src/worker.js):
+
+- New shared helper `submitAndWait(profile, signed,
+  lastLedgerSequence)`, used by both issuance paths
+  (`issueEntry`, legacy envelope; `issueEntryPlain`, v1.3
+  plaintext):
+  - `tes*` or `ter*` at submit → the transaction stands; poll
+    it by hash (1s cadence, up to 60 rounds) until it
+    validates. Validated tesSUCCESS → landed. Validated with
+    any other result → final failure. LastLedgerSequence
+    passing unvalidated → final failure ("tx expired
+    unvalidated — nothing was written"). Still inside its
+    window when the in-request watch ends →
+    `{pending: true, tx_hash}`. An unknown outcome never
+    triggers a replacement submission: the signed transaction
+    is neither re-signed nor re-sent.
+  - Any other engine result at submit (tel/tem/tef/tec) →
+    rejected outright, thrown as before.
+- /create (both doors): a pending genesis returns
+  `{verdict: "pending", tx_hash, note}` — the note states the
+  transaction is queued, has not been refused, and must not be
+  submitted again. The create is counted against the caps when
+  the verdict is pending, so nothing can race the outstanding
+  submission.
+- /claim (both doors): entries issue in order; a pending entry
+  stops the loop (later entries must not be submitted over the
+  sequence the queued entry holds) and the response verdict is
+  "pending", the issued list showing which entry is queued;
+  xp_after/level_after are null until the sheet catches up.
+- Loader (sanguineos artifact, edited through the artifact
+  tools only): the create and claim handlers gained a pending
+  branch — queued-not-refused copy, a do-not-submit-again
+  warning, and 3s × 40 sheet polling that loads/reloads the
+  sheet when the record lands. Rollback of the previous
+  desktop: `bloodgrimoire-site/rollbacks/desktop-pre-terqueued-fix-2026-12-26.html`
+  (762,057 B, SHA-256 3d48d2ed…f64a). New live desktop:
+  764,940 B, SHA-256
+  511a63462d0b66a6e17e54b6317d7d411a06a437aa9b40199ba93ed3d0bb9600;
+  apex and www verified byte-identical to the export from a
+  clean egress (hermes-hq); /play unchanged (92,193 B,
+  9a1fd9fe…5edc). One mid-propagation fetch counted the old
+  size while its hash already read the new bytes; three
+  consecutive fetches and a cache-busted fetch then read
+  764,940 B / 511a6346… consistently.
+
+Local verification before deploy:
+
+- node --check on the edited worker.js and xrpl.js (parsed as
+  ESM): OK.
+- A stubbed-RPC harness ran the extracted submitAndWait
+  through six scenarios, all as designed: terQUEUED→validates
+  returns the landing; tesSUCCESS→validates returns at once;
+  tef at submit throws immediately (one RPC call, no poll);
+  terQUEUED→LastLedgerSequence passing throws the expired
+  failure; terQUEUED still inside its window at the watch's
+  end returns {pending: true}; validated tec throws the final
+  result.
+
+Deploy + live probes (read-only; no ledger submission ran, no
+character was created):
+
+- Rollback of the pre-fix deployed source:
+  `rollbacks/2026-12-26-pre-terqueued-fix/` (repo HEAD 1f76e93
+  source — the front-door build).
+- `deploy.py --write --network mainnet --route`: worker
+  upload success, NETWORK = mainnet, house.bloodgrimoire.com
+  domain attached.
+- `GET /sheet?address=rfYZ17wwhA4Be23fw8zthVmQQnrcdDRi52`
+  (mainnet) → verdict "ok": Terramike, Mage, Ember, LEVEL 1,
+  XP 0, STR 7 / DEX 9 / VIT 7 / INT 18 / WIS 14 / LUK 8,
+  EVENTS 1; the enrollment block reads back with signin_uuid
+  9cf41fd5-4710-44ec-9938-69f90f769049 and signin_txid
+  322003AFEF0358272E176FFE8FB8822FDA3B8F3EF94428841D0B239E19CDF0AD,
+  exactly as issued.
+- `POST /signin/start` for the lab mainnet player
+  rnUH12gyKQR9UUrKLVY9h8bTdpAaB3iG2n → verdict "started",
+  payload ce8bfe10-59fc-435d-abc9-020453432590 (Xaman egress
+  and credentials healthy after the deploy; the payload was
+  left to expire unsigned — nothing signed, nothing
+  submitted).
+- `GET /` → service bloodcart-house, active profile mainnet.
