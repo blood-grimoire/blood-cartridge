@@ -206,6 +206,14 @@ pub fn run(input: str) -> str {
             }
         } else if type_s == "boss_kill" {
             kills = kills + 1
+        } else if type_s == "settlement" {
+            // One record settles a whole claim (settlement
+            // amendment, E4): its xp already counted above; its
+            // boss_kills count contributes that many kills.
+            let (n_kills, nk_ok) = int_after(b, "\"boss_kills\":")
+            if nk_ok {
+                kills = kills + n_kills
+            }
         } else if type_s == "item_found" {
             let si = stat_index(str_after(b, "\"stat\":\""))
             let (amount, amt_ok) = int_after(b, "\"amount\":")
@@ -354,6 +362,24 @@ test "a rolled rogue grows by the rogue per-level row" {
     let r1 = rec(1, RecParts { kind: "game", type_s: "xp_gain", data: "{\"xp\":250}", prev: hex32(std.crypto.sha256(bytes_of(r0))) })
     let sheet = run("$r0\n$r1\n")
     assert sheet == "CHAIN valid\nNAME Vex\nCLASS Rogue\nABILITY Shadowstep\nXP 250\nLEVEL 3\nSTR 12\nDEX 20\nVIT 11\nINT 7\nWIS 10\nLUK 14\nEVENTS 2\n"
+}
+
+test "a settlement entry settles a whole claim in one record" {
+    let zeros = "0000000000000000000000000000000000000000000000000000000000000000"
+    let r0 = rec(0, RecParts { kind: "game", type_s: "genesis", data: "{\"name\":\"Berta\",\"class\":\"Knight\",\"stats\":{\"STR\":15,\"DEX\":7,\"VIT\":14,\"INT\":5,\"WIS\":8,\"LUK\":6},\"ability\":\"Bulwark\"}", prev: zeros })
+    let r1 = rec(1, RecParts { kind: "game", type_s: "settlement", data: "{\"waves_cleared\":2,\"greens_docked\":3,\"boss_kills\":2,\"boss\":\"The Whale\",\"score\":100,\"reds_killed\":10,\"xp\":76}", prev: hex32(std.crypto.sha256(bytes_of(r0))) })
+    let sheet = run("$r0\n$r1\n")
+    assert sheet == "CHAIN valid\nNAME Berta\nCLASS Knight\nABILITY Bulwark\nXP 76\nLEVEL 1\nSTR 19\nDEX 7\nVIT 16\nINT 5\nWIS 8\nLUK 6\nEVENTS 2\n"
+}
+
+test "a mixed trail derives like its expanded equivalent" {
+    let zeros = "0000000000000000000000000000000000000000000000000000000000000000"
+    let r0 = rec(0, RecParts { kind: "game", type_s: "genesis", data: "{\"name\":\"Berta\",\"class\":\"Knight\",\"stats\":{\"STR\":15,\"DEX\":7,\"VIT\":14,\"INT\":5,\"WIS\":8,\"LUK\":6},\"ability\":\"Bulwark\"}", prev: zeros })
+    let r1 = rec(1, RecParts { kind: "game", type_s: "xp_gain", data: "{\"xp\":26}", prev: hex32(std.crypto.sha256(bytes_of(r0))) })
+    let r2 = rec(2, RecParts { kind: "game", type_s: "boss_kill", data: "{\"xp\":25,\"boss\":\"The Whale\"}", prev: hex32(std.crypto.sha256(bytes_of(r1))) })
+    let r3 = rec(3, RecParts { kind: "game", type_s: "boss_kill", data: "{\"xp\":25,\"boss\":\"The Whale\"}", prev: hex32(std.crypto.sha256(bytes_of(r2))) })
+    let sheet = run("$r0\n$r1\n$r2\n$r3\n")
+    assert sheet == "CHAIN valid\nNAME Berta\nCLASS Knight\nABILITY Bulwark\nXP 76\nLEVEL 1\nSTR 19\nDEX 7\nVIT 16\nINT 5\nWIS 8\nLUK 6\nEVENTS 4\n"
 }
 
 test "a roll outside its band is refused" {

@@ -134,6 +134,12 @@ def derive_sheet(records, plains):
         if r["type"] == "boss_kill":
             stats["STR"] += 2
             stats["VIT"] += 1
+        elif r["type"] == "settlement":
+            # Settlement amendment (E4): one record settles a whole
+            # claim; its boss_kills count contributes that many
+            # boss_kill bonuses. Its xp already counted above.
+            stats["STR"] += 2 * r["data"].get("boss_kills", 0)
+            stats["VIT"] += r["data"].get("boss_kills", 0)
         elif r["type"] == "item_found":
             stats[r["data"]["stat"]] += r["data"]["amount"]
 

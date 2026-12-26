@@ -397,6 +397,13 @@ async function deriveSheet(records, plains) {
   for (const s of STATS) stats[s] += per[s] * (level - 1);
   for (const r of records) {
     if (r.type === "boss_kill") { stats.STR += 2; stats.VIT += 1; }
+    else if (r.type === "settlement") {
+      // Settlement amendment (E4): the record's xp already counted
+      // in the total above; its boss_kills count contributes that
+      // many boss_kill stat bonuses.
+      const kills = r.data.boss_kills || 0;
+      stats.STR += 2 * kills; stats.VIT += kills;
+    }
     else if (r.type === "item_found") stats[r.data.stat] += r.data.amount;
   }
   return {
@@ -410,7 +417,9 @@ async function deriveSheet(records, plains) {
 // A claim declares the config its run ran under. That config was
 // derived from the player's trail AT SOME HEIGHT — the sheet the
 // game held when the run started. Reward entries land one by one
-// (the xp_gain first, its boss_kill entries after), so a sheet read
+// (legacy rewards: the xp_gain first, its boss_kill entries
+// after; settlement entries land whole — but pre-settlement
+// trails keep the window real), so a sheet read
 // while a previous claim's entries were still landing is a PREFIX
 // sheet, and a gate that only accepts the config of the full trail
 // as it stands at claim time refuses honest runs (Terramike,
@@ -931,17 +940,18 @@ async function doClaimV13(env, body) {
   }
 
   capState.claims.set(claim.player, (capState.claims.get(claim.player) || 0) + 1);
-  const xpGain = 10 * replayed.waves_cleared + 2 * replayed.greens_docked;
+  // Settlement amendment (FORMAT E): ONE settlement entry per
+  // accepted claim, carrying the verified totals in the E2 key
+  // order; a claim whose total is zero issues no entries.
+  const xpTotal = 10 * replayed.waves_cleared + 2 * replayed.greens_docked
+    + 25 * replayed.whales_killed;
   const newRecords = [];
-  let seq = records.length;
-  let prev = records.length ? await chainHash(plains[plains.length - 1]) : ZERO_PREV;
-  if (xpGain > 0) {
-    newRecords.push({ v: 1, seq, kind: "game", type: "xp_gain", data: { xp: xpGain }, prev });
-    seq += 1; prev = await chainHash(canonical(newRecords[newRecords.length - 1]));
-  }
-  for (let i = 0; i < replayed.whales_killed; i++) {
-    newRecords.push({ v: 1, seq, kind: "game", type: "boss_kill", data: { xp: 25, boss: "The Whale" }, prev });
-    seq += 1; prev = await chainHash(canonical(newRecords[newRecords.length - 1]));
+  if (xpTotal > 0) {
+    const prev = records.length ? await chainHash(plains[plains.length - 1]) : ZERO_PREV;
+    newRecords.push({ v: 1, seq: records.length, kind: "game", type: "settlement",
+      data: { waves_cleared: replayed.waves_cleared, greens_docked: replayed.greens_docked,
+        boss_kills: replayed.whales_killed, boss: "The Whale", score: replayed.score,
+        reds_killed: replayed.reds_killed, xp: xpTotal }, prev });
   }
   if (capState.issued + newRecords.length > CAPS.globalIssuancePerDay)
     return refuse("global daily issuance cap reached (" + CAPS.globalIssuancePerDay + "/day)");
@@ -1147,17 +1157,18 @@ async function doClaim(env, body) {
   }
 
   capState.claims.set(claim.player, (capState.claims.get(claim.player) || 0) + 1);
-  const xpGain = 10 * replayed.waves_cleared + 2 * replayed.greens_docked;
+  // Settlement amendment (FORMAT E): ONE settlement entry per
+  // accepted claim, carrying the verified totals in the E2 key
+  // order; a claim whose total is zero issues no entries.
+  const xpTotal = 10 * replayed.waves_cleared + 2 * replayed.greens_docked
+    + 25 * replayed.whales_killed;
   const newRecords = [];
-  let seq = records.length;
-  let prev = records.length ? await chainHash(plains[plains.length - 1]) : ZERO_PREV;
-  if (xpGain > 0) {
-    newRecords.push({ v: 1, seq, kind: "game", type: "xp_gain", data: { xp: xpGain }, prev });
-    seq += 1; prev = await chainHash(canonical(newRecords[newRecords.length - 1]));
-  }
-  for (let i = 0; i < replayed.whales_killed; i++) {
-    newRecords.push({ v: 1, seq, kind: "game", type: "boss_kill", data: { xp: 25, boss: "The Whale" }, prev });
-    seq += 1; prev = await chainHash(canonical(newRecords[newRecords.length - 1]));
+  if (xpTotal > 0) {
+    const prev = records.length ? await chainHash(plains[plains.length - 1]) : ZERO_PREV;
+    newRecords.push({ v: 1, seq: records.length, kind: "game", type: "settlement",
+      data: { waves_cleared: replayed.waves_cleared, greens_docked: replayed.greens_docked,
+        boss_kills: replayed.whales_killed, boss: "The Whale", score: replayed.score,
+        reds_killed: replayed.reds_killed, xp: xpTotal }, prev });
   }
   if (capState.issued + newRecords.length > CAPS.globalIssuancePerDay)
     return refuse("global daily issuance cap reached (" + CAPS.globalIssuancePerDay + "/day)");

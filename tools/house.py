@@ -257,23 +257,24 @@ def do_claim(claim_path, receipt_path):
     if replayed != claimed_result:
         return refuse("replay mismatch", claimed=claimed_result, replayed=replayed)
 
-    xp_gain = 10 * replayed["waves_cleared"] + 2 * replayed["greens_docked"]
+    # Settlement amendment (E3): one settlement entry per accepted
+    # claim, carrying the verified totals; a zero total issues none.
+    xp_total = (10 * replayed["waves_cleared"] + 2 * replayed["greens_docked"]
+                + 25 * replayed["whales_killed"])
     new_records = []
     seq = len(records)
     prev = chain_hash(plains[-1]) if plains else ZERO_PREV
-    if xp_gain > 0:
+    if xp_total > 0:
         new_records.append({"v": 1, "seq": seq, "kind": "game",
-                            "type": "xp_gain", "data": {"xp": xp_gain},
+                            "type": "settlement",
+                            "data": {"waves_cleared": replayed["waves_cleared"],
+                                     "greens_docked": replayed["greens_docked"],
+                                     "boss_kills": replayed["whales_killed"],
+                                     "boss": "The Whale",
+                                     "score": replayed["score"],
+                                     "reds_killed": replayed["reds_killed"],
+                                     "xp": xp_total},
                             "prev": prev})
-        seq += 1
-        prev = chain_hash(canonical(new_records[-1]))
-    for _ in range(replayed["whales_killed"]):
-        new_records.append({"v": 1, "seq": seq, "kind": "game",
-                            "type": "boss_kill",
-                            "data": {"xp": 25, "boss": "The Whale"},
-                            "prev": prev})
-        seq += 1
-        prev = chain_hash(canonical(new_records[-1]))
 
     wallet = house_wallet()
     issued = [issue(wallet, player, key, rec) for rec in new_records]

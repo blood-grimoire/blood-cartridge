@@ -916,3 +916,101 @@ and the refusal this amendment answers had to be diagnosed
 from arithmetic alone.
 The log is read with `house-worker/read_refusals.py`; it has
 no public endpoint.
+
+# Amendment — Claim settlement entries (2026-12-26)
+
+This amendment is appended.
+The text above stands unrewritten, including Sections A5,
+C7, and the D amendment.
+Where this amendment and the earlier text disagree, this
+amendment governs.
+Every trail written before this amendment derives under it
+exactly as it derived before it.
+
+## E1. Why one entry per claim
+
+Section A5's reward shape wrote one `xp_gain` entry and then
+one `boss_kill` entry per whale killed.
+A claim with K kills wrote 1 + K transactions, at 101 drops
+of house cost each (1 drop carried, 100 drops of fee).
+The entries landed one by one, minutes apart on a long
+claim.
+That landing window is the terrain the D amendment's defect
+grew in: sheets read mid-landing, a wallet entry per kill in
+the player's own history, and a sheet rebuild that scans
+every kill forever.
+The verification never needed the per-kill entries.
+The house re-simulates the whole run before it writes
+anything (Section A5); what the trail needs from a claim is
+the verified totals.
+From this amendment, a claim writes those totals once.
+
+## E2. The settlement record
+
+A claim's reward is one record.
+Its `kind` is `game`.
+Its `type` is `settlement`.
+Its `data` has seven keys, in this order:
+`waves_cleared`, `greens_docked`, `boss_kills`, `boss`,
+`score`, `reds_killed`, `xp`.
+
+- `waves_cleared`, `greens_docked`, and `reds_killed` are
+  the run's result fields of Section A5, as verified by the
+  re-simulation.
+- `boss_kills` is the count of whales the verified run
+  killed (A5's `whales_killed`).
+- `boss` is the name of the boss the count counts.
+  Today the game names one boss: `The Whale`.
+- `score` is the run's verified score.
+- `xp` is the claim's total experience:
+  10 × `waves_cleared` + 2 × `greens_docked`
+  + 25 × `boss_kills`.
+  The reward table of Section A5 is unchanged; the total is
+  carried so any reader can cross-check it against the
+  components it also carries.
+
+The chain rules of Section 3 are unchanged.
+A settlement record is one link, with one `prev`.
+
+## E3. Issuance
+
+On an accepted claim whose total experience is above zero,
+the house issues exactly one settlement entry.
+A claim that earns zero total issues no entries, exactly as
+Section A5 stated for the old shape.
+This section supersedes the reward-issuance sentences of
+Sections A5 and C7 ("one `xp_gain`, then one `boss_kill`
+per whale") from this amendment's adoption.
+Entries already written under the old shape stand as
+written; no trail is rewritten.
+Genesis and every other entry type keep their shapes.
+
+## E4. Derivation over mixed trails
+
+A settlement record contributes its `xp` to the total
+experience, as every experience-carrying record does
+(Section 6).
+It also contributes `boss_kills` times the `boss_kill`
+stat bonus of Section 6: STR +2 and VIT +1 per kill.
+That is exactly what the equivalent `xp_gain` and
+`boss_kill` sequence contributed, so a trail that mixes
+legacy per-event entries and settlement entries derives
+identically to its fully expanded equivalent, on every
+surface that derives by this format.
+`EVENTS` counts records, as it always has: a settled claim
+adds one to the count, and the heights of the D amendment
+are record counts, unchanged in meaning.
+
+## E5. What does not change
+
+Claim verification is untouched: the re-simulation, the
+five-field match, the config gate and prefix verification
+of the D amendment, and the session rules of Sections C5
+and C7 all stand as they were.
+The caps stand as they were.
+The claim cap counts claims, as it always has.
+The global issuance cap counts entries, as it always has;
+from this amendment it advances by one per settled claim
+instead of 1 + K.
+The cost of a settled claim to the house is 101 drops,
+whatever the kill count.
