@@ -439,3 +439,168 @@ In this build the house is a runner script on the court's bench.
 The production house is the Bloodlock judge service.
 The runner is its stand-in, and the record says so.
 A networked house endpoint is future work.
+
+---
+
+# Amendment — Version 1.2
+
+This amendment is appended.
+The text above stands unrewritten, including the version 1.1 amendment.
+Where this amendment and the earlier text disagree, this amendment
+governs.
+Aldric's, Sable's, and Mira's trails derive under this amendment
+exactly as they derived before it.
+This amendment changes how the key is derived.
+It changes nothing about the trail, the envelope, or the sheet.
+
+## B1. Two derivations, both named
+
+The format now names two key derivations.
+
+The first is the MESSAGE derivation.
+Its name is `bloodcart-key/message-v1`.
+The player signs the fixed message of Section 5, the ASCII string
+`BLOODCART-KEY v1`.
+The key is SHA-256 of the 64 raw signature bytes.
+Section 5 states this derivation.
+Aldric, Sable, and Mira derive under it.
+It stands as the legacy lab scheme.
+Lab characters keep opening under it.
+
+The second is the CEREMONY derivation.
+Its name is `bloodcart-key/ceremony-v1`.
+The player signs one fixed template transaction, sign-only, and the
+key is SHA-256 of the transaction signature bytes.
+Section B2 states the template.
+Section B3 states the ceremony.
+New characters derive under the ceremony derivation.
+The ceremony derivation is the production scheme.
+It works on any XRPL network, testnet or mainnet, because it never
+depends on a network at all: the template transaction is never
+submitted, so no ledger ever sees it, and no network reset can take
+the character's key away.
+The character binds to the player's real wallet.
+The wallet is the key.
+There is nothing to save and nothing to lose.
+
+## B2. The ceremony template
+
+The template is a transaction that is never submitted.
+It exists only to be signed.
+Every field is fixed.
+The fields are:
+
+- `TransactionType`: `Payment`
+- `Account`: the player's own address
+- `Destination`: the house account address of the active network
+- `Amount`: `"1"` (1 drop)
+- `Fee`: `"10"` (10 drops)
+- `Sequence`: `0`
+- `Flags`: `2147483648` (`tfFullyCanonicalSig`)
+- `SigningPubKey`: empty at construction
+- `Memos`: exactly one Memo, with
+  `MemoType` = the hex of the ASCII string `BLOODCART-KEY`, and
+  `MemoData` = the hex of the ASCII string `v1`
+
+No other field is present.
+Because every field is fixed, including the explicit `Sequence` of 0,
+the unsigned blob for a given player and house is one fixed byte
+string, on every network, forever.
+A loader constructs the template for the player's address.
+The player signs it in their wallet, sign-only.
+The transaction is NEVER submitted.
+Submitting it is neither needed nor wanted; the signature is the
+whole product of the ceremony.
+
+## B3. The ceremony
+
+The ceremony is a procedure, not a possession.
+It runs in four steps.
+
+1. The loader builds the template of Section B2 for the player's
+   address and shows the unsigned blob.
+2. The player signs the blob in their own wallet, sign-only, and
+   hands the signed blob back to the loader.
+3. The loader decodes the signed blob and verifies every field
+   against the template for that account: transaction type,
+   destination, amount, fee, sequence, flags, memo, and account.
+   The loader also checks that the signing key belongs to the
+   entered address.
+   A blob with any field altered from the template is refused, with
+   a plain reason.
+   A blob signed by a different key than the entered address is
+   refused.
+4. The loader extracts the `TxnSignature`, derives the key as
+   SHA-256 of the `TxnSignature` bytes, and discards the blob and
+   the signature.
+   The signature is not retained after key derivation.
+   The session discipline of Section A3 applies unchanged: the
+   derived key and the session sheet live in page memory only, and
+   locking or closing the loader clears them.
+
+Ed25519 signatures are deterministic by construction.
+The same wallet signing the same template yields the identical
+signature, hence the identical derived key, on demand, forever.
+Re-running the ceremony with the same wallet reproduces the key.
+That is how a player returns: not by presenting something they
+saved, but by signing again.
+Nothing is stored between runs.
+There is nothing to lose.
+
+For secp256k1 wallets the same template and the same derivation
+apply.
+Determinism for secp256k1 rests on the signing wallet producing
+deterministic signatures (RFC 6979), as XRPL signing libraries do.
+The lab proof for secp256k1 stands or falls on its own evidence;
+until it is run, secp256k1 ceremony determinism is claimed as
+designed, not as proven.
+
+## B4. Creation under the ceremony
+
+A creation under the ceremony derivation follows Section A6 with
+one change.
+The player runs the ceremony of Section B3 first.
+The creation request carries the ceremony-derived key instead of a
+message signature:
+
+`{"v":1,"kind":"bloodcart-create","name":NAME,"class":CLASS,
+"player":ADDRESS,"derivation":"ceremony-tx-v1","ceremony_key":HEX}`
+
+`ceremony_key` is the lowercase hex of the 32-byte derived key.
+The house rolls the stats, builds the genesis, encrypts it under
+that key, and issues it as a game-issued Payment to the player's
+address, exactly as Section A6 states.
+The house holds the ceremony key under the same discipline the lab
+already keeps for message signatures: mode-600 lab files only,
+never printed, never committed.
+
+A house endpoint may instead accept the signed ceremony blob
+itself, decode and verify it against the template exactly as
+Section B3 step 3 states, extract the `TxnSignature`, and derive
+the key itself.
+Both shapes carry the same key.
+The request shape above is the one the bench runner takes.
+
+A creation request that carries a `signature` and no `derivation`
+is a message-derivation creation under Section A6, unchanged.
+The two derivations' characters coexist.
+A loader opens a message-derivation character by the legacy
+paste-signature path, and a ceremony character by re-running the
+ceremony.
+The loader labels the legacy path as the lab path.
+
+## B5. What this amendment does not change
+
+The trail format of Sections 1 to 4 is unchanged.
+The envelope of Section 5 is unchanged; only the key's source
+gains a second derivation.
+The derivation of the sheet in Section 6 and Sections A1 and A2
+is unchanged.
+The session sheet of Section A3 is unchanged.
+The claim loop of Section A5 is unchanged.
+The open items of Section 9 stand, narrowed by one: the ceremony
+removes the dependence on a message-signing surface, because every
+XRPL wallet can sign a transaction.
+Xaman transaction sign-to-derive under the ceremony is still
+untested in the lab; the check is the same shape as Section 9's:
+two signatures, one derived key, one opened cartridge.

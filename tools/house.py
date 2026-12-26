@@ -9,6 +9,10 @@ duties and narrower powers:
           stats inside the published bands, build the genesis, encrypt
           it under the key the player's signature derives, and issue it
           as a 1-drop Payment from the house account to the player.
+          Amendment v1.2 (B4) adds the ceremony shapes: a request may
+          carry the ceremony-derived key itself ("ceremony_key") or the
+          signed ceremony blob ("signed_blob"), which this runner
+          verifies against the template before deriving the key.
   claim   Read a Major Blood claim (amendment A5), derive the player's
           sheet from the trail itself, cross-check the claim's config
           against that sheet, re-simulate the run with the deterministic
@@ -98,19 +102,72 @@ def issue(wallet, player_address, key, record):
             "tx_hash": r["hash"], "ledger_index": r["ledger_index"]}
 
 
+CEREMONY_MEMO_TYPE_HEX = "BLOODCART-KEY".encode("ascii").hex().upper()
+CEREMONY_MEMO_DATA_HEX = "v1".encode("ascii").hex().upper()
+
+
+def key_from_signed_blob(blob_hex, player):
+    """FORMAT v1.2 B4, endpoint shape: decode a signed ceremony blob,
+    verify every field against the template, and derive the key from
+    its TxnSignature. Raises SystemExit on any mismatch."""
+    from xrpl.core.binarycodec import decode
+    tx = decode(blob_hex)
+    house = house_wallet().classic_address
+    checks = [
+        (tx.get("TransactionType") == "Payment", "not a Payment"),
+        (tx.get("Account") == player, "Account is not the player"),
+        (tx.get("Destination") == house, "Destination is not the house"),
+        (tx.get("Amount") == "1", "Amount is not 1 drop"),
+        (tx.get("Fee") == "10", "Fee is not 10 drops"),
+        (tx.get("Sequence") == 0, "Sequence is not 0"),
+        (tx.get("Flags") == 2147483648, "Flags are not tfFullyCanonicalSig"),
+    ]
+    memos = tx.get("Memos") or []
+    memo = (memos[0].get("Memo") or {}) if len(memos) == 1 else {}
+    checks.append((memo.get("MemoType") == CEREMONY_MEMO_TYPE_HEX
+                   and memo.get("MemoData") == CEREMONY_MEMO_DATA_HEX,
+                   "memo is not the ceremony memo"))
+    for ok, why in checks:
+        if not ok:
+            raise SystemExit("ceremony blob refused: " + why)
+    signature = tx.get("TxnSignature") or ""
+    if len(signature) != 128:
+        raise SystemExit("ceremony blob refused: no 64-byte TxnSignature")
+    return derive_key(signature)
+
+
 def do_create(request_path, receipt_path):
     with open(request_path) as f:
         req = json.load(f)
     if req.get("v") != 1 or req.get("kind") != "bloodcart-create":
         raise SystemExit("not a bloodcart-create request")
     name, cls, player = req["name"], req["class"], req["player"]
-    signature = req["signature"]
     if cls not in CLASS_BAND:
         raise SystemExit("unknown class: %s" % cls)
     if not (1 <= len(name) <= 32):
         raise SystemExit("name out of bounds")
-    if len(signature) != 128:
-        raise SystemExit("signature must be 64 bytes of hex")
+
+    # Three request shapes, one key (FORMAT A6 + v1.2 B4):
+    #   legacy    "signature"     — message derivation (bloodcart-key/message-v1)
+    #   ceremony  "ceremony_key"  — the loader derived the key in-page
+    #   ceremony  "signed_blob"   — the house derives it from the blob
+    if req.get("derivation") == "ceremony-tx-v1" and "ceremony_key" in req:
+        ceremony_key = req["ceremony_key"]
+        if len(ceremony_key) != 64:
+            raise SystemExit("ceremony_key must be 32 bytes of hex")
+        key = bytes.fromhex(ceremony_key)
+        entry = {"key_hex": ceremony_key, "name": name, "class": cls,
+                 "derivation": "ceremony-tx-v1"}
+    elif req.get("derivation") == "ceremony-tx-v1" and "signed_blob" in req:
+        key = key_from_signed_blob(req["signed_blob"], player)
+        entry = {"key_hex": key.hex(), "name": name, "class": cls,
+                 "derivation": "ceremony-tx-v1"}
+    else:
+        signature = req["signature"]
+        if len(signature) != 128:
+            raise SystemExit("signature must be 64 bytes of hex")
+        key = derive_key(signature)
+        entry = {"signature_hex": signature, "name": name, "class": cls}
 
     band = CLASS_BAND[cls]
     stats = {}
@@ -121,12 +178,11 @@ def do_create(request_path, receipt_path):
             "ability": CLASS_ABILITY[cls]}
     record = {"v": 1, "seq": 0, "kind": "game", "type": "genesis",
               "data": data, "prev": ZERO_PREV}
-    key = derive_key(signature)
     wallet = house_wallet()
     landed = issue(wallet, player, key, record)
 
     players = load_players()
-    players[player] = {"signature_hex": signature, "name": name, "class": cls}
+    players[player] = entry
     save_players(players)
 
     write_receipt(receipt_path, {
@@ -158,7 +214,11 @@ def do_claim(claim_path, receipt_path):
 
     if player not in players:
         return refuse("unknown player: the house holds no creation for this address")
-    key = derive_key(players[player]["signature_hex"])
+    entry = players[player]
+    if "key_hex" in entry:
+        key = bytes.fromhex(entry["key_hex"])
+    else:
+        key = derive_key(entry["signature_hex"])
     records, plains = fetch_records(player, key)
     sheet_text = derive_sheet(records, plains)
     if not sheet_text.startswith("CHAIN valid"):
