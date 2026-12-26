@@ -604,3 +604,191 @@ XRPL wallet can sign a transaction.
 Xaman transaction sign-to-derive under the ceremony is still
 untested in the lab; the check is the same shape as Section 9's:
 two signatures, one derived key, one opened cartridge.
+
+---
+
+# Amendment — Version 1.3
+
+This amendment is appended.
+The text above stands unrewritten, including versions 1.1 and 1.2.
+Where this amendment and the earlier text disagree, this amendment
+governs.
+Aldric's, Sable's, Mira's, and Primus's trails derive under this
+amendment exactly as they derived before it.
+This amendment changes how a real-wallet player enrolls.
+It changes nothing about the trail, the chain, or the sheet.
+
+## C1. Why this door exists
+
+The ceremony derivation of version 1.2 was tested against Xaman
+after version 1.2 was written.
+The test record stands in the Grimoire book
+(strategy/XAMAN-CEREMONY-TEST-2026-12-26.md, with addenda).
+The ceremony's cryptography held: Xaman signs the pinned template
+deterministically, attested by Xaman's own console error log.
+The unlock leg failed on a platform rule: one signed transaction
+resolves one sign request (Xaman error 813).
+A re-ceremony's signed blob can never be attached to a second
+payload, so a loader can never fetch it.
+Separately, Zora's verdict (BC-K2) named that the version 1.2
+creation path hands the derived key to the house.
+A key the house holds is a capability the house holds.
+
+Mike's ruling of 2026-12-26 answers both.
+Real-wallet enrollment moves to the front door of this amendment:
+prove it is your wallet, and you are in.
+The player holds no key, saves no key, and loses no key.
+There is no key.
+
+## C2. The front door: claim, proof, match
+
+Enrollment runs in three steps.
+
+1. The claim. The player gives the loader a wallet address.
+   The address is a claim, not a proof.
+2. The proof. The house creates one Xaman SignIn payload for the
+   claim: `txjson` is exactly `{"TransactionType": "SignIn"}`,
+   `options` is `submit: false` and `expire: 5`.
+   This is the shape eLudu5's wallet link proved in production.
+   The player approves the sign-in in Xaman.
+   A SignIn is not a transaction.
+   Nothing is submitted, nothing is spent.
+3. The match. The house reads the payload back.
+   The proof completes only when the payload stands resolved and
+   signed AND its returned account equals the claimed address,
+   character for character.
+   A proof of a different account is a refusal.
+   A pending, cancelled, or expired payload is not a proof.
+
+The door test of 2026-12-26 stands as this section's evidence:
+a SignIn in this shape resolved signed in 78 seconds, first
+attempt, in the production Xaman application.
+
+## C3. Plaintext entries under this door
+
+A trail written under this amendment carries its records in the
+open.
+The MemoData of a `BLOODCART/1` entry is the uppercase hex of the
+record's canonical bytes themselves (Section 3).
+There is no envelope and no key.
+The chain of Section 3 verifies over the plaintext exactly as
+before: each `prev` is the SHA-256 of the previous record's
+canonical bytes.
+Any reader can verify the chain and derive the sheet.
+Reading a character under this door needs no credential.
+
+Why no encryption leg: the trail's existence, timing, and
+accounts were always public (Section 9).
+Versions 1 to 1.2 encrypted the contents only because a key
+existed as a by-product of the credential.
+A character record holds game facts — a name, a class, rolled
+stats, experience.
+None of it is a secret.
+What the door gates is control, not confidentiality: creating a
+character and claiming rewards require the proof of Section C2,
+and progression still lands only as game-issued entries
+(Section 2).
+The house holds no player key under this door, because no player
+key exists.
+BC-K2 does not arise.
+
+## C4. The enrollment record
+
+The genesis transaction of a character enrolled under this
+amendment carries a second memo.
+Its MemoType is the ASCII string `BLOODCART-ENROLL/1`.
+Its MemoData is the uppercase hex of a UTF-8 JSON object.
+The object is compact, and its keys appear in this order:
+`v`, `kind`, `door`, `player`, `name`, `class`, `signin_uuid`,
+`signin_txid`, `house`, `network`.
+The values are:
+
+- `v` is the number 1.
+- `kind` is the string `bloodcart-enrollment`.
+- `door` is the string `signin-v1.3`.
+- `player` is the enrolled address.
+- `name` and `class` are the character's name and class, as
+  rolled at Section C6.
+- `signin_uuid` is the UUID of the SignIn payload whose proof
+  enrolled this address.
+- `signin_txid` is the transaction ID Xaman returned for that
+  SignIn: the proof reference.
+- `house` is the issuing house account.
+- `network` is `mainnet` or `testnet`.
+
+The genesis record itself keeps the version 1.1 shape of
+Section A1 exactly: `{"name", "class", "stats", "ability"}`.
+The reference core derives a version 1.3 character exactly as it
+derives a version 1.1 character.
+The enrollment memo is evidence, not derivation input.
+A loader verifies each rolled value inside its published band,
+exactly as Section A2 states.
+
+## C5. Sessions
+
+A completed proof establishes a house session.
+The session is a house-issued token.
+The token binds one address and one network, and carries an
+expiry two hours after issue.
+The house signs the token with a house-held secret (HMAC).
+The token is a bearer credential for the session's address
+only.
+Creation under Section C6 requires a live session.
+A claim under Section C7 requires a live session whose address
+equals the claim's player.
+Reading requires no session.
+Locking or closing the loader discards the session.
+A later visit proves the wallet again and takes a fresh
+session.
+Nothing about the session is written to the ledger.
+
+## C6. Creation under this door
+
+A creation request under this door is:
+`{"v":1,"kind":"bloodcart-create","door":"signin-v1.3",
+"session":TOKEN,"name":NAME,"class":CLASS}`.
+The house verifies the session, takes the address from the
+session, and rolls the stats inside the published bands of
+Section A2 with a cryptographic random source, exactly as
+before.
+The house issues the genesis as one game-issued Payment to the
+player's address, carrying the plaintext genesis record of
+Section C3 and the enrollment memo of Section C4.
+The character exists from that ledger moment.
+
+One live character per address.
+An address that already carries any `BLOODCART/1` trail, under
+any version of this format, is refused a second genesis.
+The creation cap of the house rules stands: one creation per
+address per day.
+
+## C7. Claims under this door
+
+Section A5 stands, with one change: the credential is the
+session of Section C5.
+The house derives the sheet from the player's own plaintext
+trail — no key is needed, because the trail is open — and
+cross-checks the claim's config against it, never the reverse.
+The house re-simulates the run.
+The five result fields must match exactly.
+Rewards land as game-issued plaintext entries, chained in
+order: one `xp_gain`, then one `boss_kill` per whale, exactly
+as Section A5 states.
+The claim cap stands: ten verified claims per address per day.
+
+## C8. Coexistence
+
+Characters enrolled under earlier versions remain readable
+under their versions.
+Aldric, Sable, and Mira (testnet) derive under
+`bloodcart-key/message-v1`.
+Primus (mainnet) derives under `bloodcart-key/ceremony-v1`.
+Their trails are encrypted and open by their own paths.
+This amendment governs real-wallet enrollment from its
+adoption.
+The ceremony and message derivations are not extended to new
+real-wallet characters.
+A loader that meets a plaintext trail reads it with no
+credential.
+A loader that meets an encrypted trail uses the earlier paths
+and labels them as what they are: the lab paths.
