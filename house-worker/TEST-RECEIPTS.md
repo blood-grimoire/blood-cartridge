@@ -1,0 +1,186 @@
+# Blood Cartridge House Endpoint — Test Receipts
+
+Built and tested 2026-12-26. Worker name: **bloodcart-house**.
+
+- workers.dev test route: https://bloodcart-house.terramike.workers.dev
+- Routed (go-live mandate, Mike 2026-12-26 09:43 PT): https://house.bloodgrimoire.com
+- Configurations, labeled as ruled:
+  - **mainnet = primary (built, read-only checked, nothing spent)**
+  - **testnet = rehearsal (all issuance tests ran here)**
+
+No seed, player signature, or cartridge key appears in this file.
+
+## Configuration state
+
+| Profile | Node | House account | Seed |
+|---|---|---|---|
+| mainnet (primary, active default) | https://s1.ripple.com:51234 | r4M9sHutau1nnSVcHAPp46paPLhZ3Usknx | Worker secret HOUSE_SEED_MAINNET (verified locally to derive exactly this address; value never printed) |
+| testnet (rehearsal) | https://s.altnet.rippletest.net:51234 | rP9DsEu5A68q9NDNvazjpjiNVv7PYUJzqB | Worker secret HOUSE_SEED_TESTNET |
+
+A request selects its profile with an optional `"network"` field; the
+deployment default (NETWORK binding) is **mainnet** after the go-live
+flip. Caps (in-memory per isolate, UTC day — beta shape):
+
+- create: **1 per address per day**
+- claim: **10 verified claims per address per day**
+- global issuance: **200 entries per day** (genesis + reward entries)
+
+## Testnet rehearsal — deployed endpoint (workers.dev)
+
+Player (fresh, faucet-funded by the lab tooling): rN12piag66USLdARaGhMUDdromDHE27ecQ
+
+### (1) POST /create — genesis issued
+
+Request: `{"name":"Wren","class":"Knight","address":"rN12piag66USLdARaGhMUDdromDHE27ecQ","network":"testnet","signature_hex":<not recorded>,"public_key":<public value>}`
+
+Response (200):
+
+```json
+{"verdict":"created","network":"testnet",
+ "tx_hash":"CDA309AC627A77AB9E13849F4FA8EB7E2F89EBC76D4908F9615F6BB03CD7436D",
+ "ledger_index":815041,"address":"rN12piag66USLdARaGhMUDdromDHE27ecQ",
+ "name":"Wren","class":"Knight","ability":"Bulwark",
+ "stats":{"STR":12,"DEX":6,"VIT":12,"INT":3,"WIS":9,"LUK":4},
+ "verification_basis":"message-signature"}
+```
+
+Loader-side derivation check (repo tooling, `tools/recompute.py` against
+the ledger alone): **CHAIN valid** — NAME Wren, CLASS Knight, ABILITY
+Bulwark, XP 0, LEVEL 1, STR 12 / DEX 6 / VIT 12 / INT 3 / WIS 9 / LUK 4,
+EVENTS 1. Every rolled stat sits inside the published Knight bands
+(STR 12–17, DEX 5–9, VIT 11–16, INT 3–6, WIS 5–9, LUK 4–8) and matches
+the Worker's roll exactly.
+
+### (2) POST /claim — genuine run, reward issued
+
+Claim: seed/steps replayed from the lab's recorded genuine run
+(claim-page1 steps), config = the sheet derived from the player's own
+trail. True result computed independently by `tools/claimcheck.mjs`:
+`{"score":23,"waves_cleared":2,"greens_docked":0,"reds_killed":8,"whales_killed":0}`.
+
+Response (200):
+
+```json
+{"verdict":"issued","network":"testnet",
+ "address":"rN12piag66USLdARaGhMUDdromDHE27ecQ",
+ "replayed_result":{"score":23,"waves_cleared":2,"greens_docked":0,"reds_killed":8,"whales_killed":0},
+ "issued":[{"type":"xp_gain","xp":20,
+   "tx_hash":"0253EEC2FCBA1504A6E8F877D60CEB5DE03C459D53FC1E114B3387B75F1C2025",
+   "ledger_index":815063}],
+ "verification_basis":"message-signature",
+ "xp_before":0,"level_before":1,"xp_after":20,"level_after":1}
+```
+
+Reward math per FORMAT A5: xp = 10 × waves_cleared (2) + 2 × greens_docked (0) = 20.
+Post-claim ledger check (recompute.py): CHAIN valid, XP 20, EVENTS 2.
+
+### (3) POST /claim — altered result, refused, nothing issued
+
+Same claim with `score` altered 23 → 24. Response (200):
+
+```json
+{"verdict":"refused","reason":"replay mismatch",
+ "claimed":{"score":24,"waves_cleared":2,"greens_docked":0,"reds_killed":8,"whales_killed":0},
+ "replayed":{"score":23,"waves_cleared":2,"greens_docked":0,"reds_killed":8,"whales_killed":0}}
+```
+
+No entry was issued for the refused claim (the trail still ends at the
+xp_gain of test 2; recompute shows EVENTS 2).
+
+## Testnet rehearsal — pre-deploy local runs (same Worker code, Node harness)
+
+- /create, message-signature: player rpn9Z4X2YyDQTzdUzFNARy8uqq6miUFpDe,
+  genesis tx `3D92DFF697545EEB4A30C5A82B035A17E3EC1B28542C1C0E52C1BADBB4FEDB10`
+  (ledger 815008); recompute CHAIN valid, stats in Knight bands.
+- /claim genuine for that player: issued xp_gain 20,
+  tx `6CD47E5AAA5797C4F51D6885D6C6F2AB387427D130BDB696DE9481BDED5AACE3`.
+- /claim altered (score 95 → 96): refused, "replay mismatch",
+  claimed 96 vs replayed 95.
+- /create, **template-tx (A′) credential**: player
+  rfaJohf1p66RB2jShupugs55QeVr5NQ5yE (Rogue "Sable"), genesis tx
+  `053D52C691CCBB35179E8E6B9FC8839042797698D94AA21B2EDFA67A26C2A4FB`
+  (ledger 815022), basis "template-tx". Loader-side check with the key
+  derived as SHA-256 of the template's TxnSignature: CHAIN valid, stats
+  in Rogue bands (STR 13, DEX 17, VIT 8, INT 8, WIS 8, LUK 13).
+
+## mainnet configuration checks (read-only, nothing spent)
+
+Via `GET /checks/mainnet` on the routed endpoint
+(https://house.bloodgrimoire.com/checks/mainnet), 2026-12-26:
+
+```json
+{"profile":"mainnet","label":"mainnet = primary",
+ "rpc":"https://s1.ripple.com:51234",
+ "checks":{
+  "server_info":{"result":"ok","validated_ledger_seq":109255786,"network_id":0},
+  "house_account_info":{"result":"lookup returned actNotFound","address_configured":true},
+  "issuance":"mainnet issuance is live-shaped: the house seed is configured as a Worker secret; issuance lands once the external 25 XRP float funds the house account"}}
+```
+
+- Profile loads; node connectivity and network parameters verified
+  (network_id 0, validated ledger 109255786 at check time).
+- House account r4M9sHutau1nnSVcHAPp46paPLhZ3Usknx: **actNotFound —
+  unfunded**, as expected. Funding is external and not this build's:
+  awaiting float — one payment of 25 XRP to
+  r4M9sHutau1nnSVcHAPp46paPLhZ3Usknx from Mike's own wallet.
+- Issuance path exercised read-only: `POST /create` with
+  `{"network":"mainnet", ...}` for the unfunded house address as player
+  returned `{"verdict":"refused","reason":"account not found on mainnet"}` —
+  the path stops at the read-only account lookup; nothing was signed
+  or submitted on mainnet.
+- The mainnet seed → address derivation was verified locally (seed
+  derives exactly r4M9sHutau1nnSVcHAPp46paPLhZ3Usknx), so the first
+  issuance after funding needs no further key work.
+
+**Standing next step (first mainnet issuance, only once funded):** the
+court's own test character first — a genesis for a court lab mainnet
+player via the ceremony (template-tx) path, verified on the ledger,
+hashes recorded — before any public claim of live. Note: a fresh
+mainnet player needs its 1 XRP base reserve before a 1-drop genesis
+can land; the house activating the court's lab player from the float
+is the intended shape.
+
+## Routed endpoint verification
+
+- `GET https://house.bloodgrimoire.com/` → 200, service JSON, active
+  profile "mainnet". (Cloudflare Worker custom domain on the
+  bloodgrimoire.com zone; the main site Worker is untouched —
+  https://bloodgrimoire.com/ still returns 200.)
+- `GET https://bloodcart-house.terramike.workers.dev/` → same Worker.
+
+## Walls and deviations (plainly)
+
+1. **Cloudflare forbids compiling WebAssembly from bytes at runtime**
+   ("Wasm code generation disallowed by embedder"). The first deployed
+   claim attempts failed on exactly this. Fix: the game core is
+   uploaded as a bundle module (game.wasm) and imported; deploy.py
+   swaps the local base64 gamewasm.js for a shim that re-exports it.
+   In-Worker re-simulation then ran for real — no replay was faked.
+2. **A service restart wiped /tmp mid-build**, destroying the first
+   testnet house seed (account rNE2KX1FPbFqHNzoJzAT4AAT3rPRQCRdQ9,
+   faucet funds only, abandoned). Replaced by
+   rP9DsEu5A68q9NDNvazjpjiNVv7PYUJzqB; scratch state moved out of /tmp.
+3. **A scratch signing test polluted player rc1's trail** (a test memo
+   payment sent to the player address), so rc1 was retired and clean
+   players (rc2/rc3/rc4) were used for the recorded tests.
+4. **xrplcluster.com rate-limits Cloudflare egress** ("usage
+   exceeded"); the mainnet profile uses s1.ripple.com:51234 instead.
+5. **Codec bugs found and fixed during the build** (all caught by
+   cross-checking against xrpl-py and live testnet submission):
+   XRPL field-header type codes (UInt16=1, UInt32=2) and full-code
+   second header byte; Ed25519 transaction signatures cover the raw
+   signing data, not its hash; one wrong RIPEMD-160 word-order row
+   (caught by diffing against a reference implementation).
+6. **Never-sent accounts have no SigningPubKey on the ledger.**
+   /create therefore also accepts a `public_key` field for the
+   message-signature shape — never trusted on its own: the address is
+   re-derived from it and the signature must verify. The template-tx
+   credential needs no fallback (the blob carries its SigningPubKey).
+7. **Beta shape, stated:** house seeds live in Worker secrets and cap
+   state is in-memory per isolate (resets on restart). The Bloodlock
+   judge is the production shape for anything of value.
+8. FORMAT.md carried no v1.2 amendment at build time; the template
+   implemented is exactly the one in the build brief (Payment,
+   Destination = active profile's house, Amount "1", Fee "10",
+   Sequence 0, Flags 2147483648, one memo MemoType hex("BLOODCART-KEY"),
+   MemoData hex("v1")).
