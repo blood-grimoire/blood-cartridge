@@ -186,6 +186,96 @@ is the intended shape.
    `ceremony_key` creation shape was added for parity after the v1.2
    text landed — see the additional test below.
 
+## Front door rehearsal — FORMAT v1.3 SignIn enrollment (2026-12-26)
+
+Built under Mike's green light of 2026-12-26 12:12 PT. The rollback
+copy of the pre-front-door deployed source stands in
+`rollbacks/2026-12-26-pre-frontdoor/`. New Worker secrets set through
+the API (names and lengths only, never values): XAMAN_API_KEY,
+XAMAN_API_SECRET (from the lab xaman-app.json), SESSION_SECRET
+(HMAC key for house sessions; a copy stands in a mode-600 lab file).
+
+**Egress verdict: DIRECT.** The Worker creates Xaman payloads from
+Cloudflare egress with the declared User-Agent
+`BloodGrimoire-House/0.1 (+https://bloodgrimoire.com)` — xumm.app
+accepted the first creation. The hermes-hq relay was NOT needed and
+was not built; `xamanCall` in worker.js carries the relay branch
+(env XAMAN_RELAY_URL / XAMAN_RELAY_SECRET) dormant, for the day the
+direct route is refused.
+
+### (1) POST /signin/start — payload created from the Worker
+
+Request: `{"address":"rH7ss8scJdkD5h27ghpjNyKV1pNCzsPpRV","network":"testnet"}`
+(the lab terramike testnet wallet). Response: verdict "started",
+uuid `d950992b-a973-4a79-905c-cb3164243977`, sign_url and qr_png on
+xumm.app, expires_in_min 5. GET /signin/status for it answered
+`{"status":"pending"}` — the polling path works.
+
+### (2) The match, both directions (mainnet, historical payload)
+
+The door test's real signed SignIn payload
+`4e43a1f1-f22c-490d-b883-1a8deaa413a7` (signed 2026-12-26 12:04 PT by
+rfYZ17wwhA4Be23fw8zthVmQQnrcdDRi52) was polled through the deployed
+endpoint:
+
+- Claimed address = the signer: `{"status":"signed", ...,
+  "exists":false, "signin_txid":"5FFEDC82...8E393"}` plus a house
+  session (298 chars). The txid matches the door test record.
+- Claimed address = a different wallet (rJz7ooSy...):
+  `{"status":"refused", "reason":"the sign-in proved a different
+  account than the address claimed", "signed_account":"rfYZ17..."}`.
+
+No character was created on mainnet in this rehearsal.
+
+### (3) POST /create — testnet genesis through a session
+
+A rehearsal session was minted in the lab (HMAC over the lab-held
+session secret; the production path takes its session from (2)).
+Player rH7ss8scJdkD5h27ghpjNyKV1pNCzsPpRV, name "Doorprobe",
+class Mage, network testnet. The first POST's connection dropped
+after the Worker acted; a ledger check (not a blind retry) proved
+the genesis had landed:
+
+- Genesis tx `BB9F5A746D94F3539E432AF1E7A9A6CA2354A611A3020CB9345BB16995342143`,
+  ledger 817940 (testnet), house rP9DsEu5A68q9NDNvazjpjiNVv7PYUJzqB.
+- GET /sheet derives: Doorprobe, Mage, Ember, XP 0, LEVEL 1,
+  STR 5 / DEX 9 / VIT 6 / INT 14 / WIS 11 / LUK 5 — every value
+  inside the published Mage bands. EVENTS 1.
+- The enrollment memo reads back exactly as FORMAT C4 shapes it
+  (door "signin-v1.3", signin_uuid "rehearsal-2026-12-26", house,
+  network). Doorprobe is a rehearsal character on testnet; it is
+  not a player's character and claims no first.
+
+### (4) POST /claim — session ownership, both directions
+
+- Zero-reward claim (seed 42, no steps, the derived config):
+  `{"verdict":"verified-no-rewards", "verification_basis":
+  "signin-session", ...}` — the in-Worker replay ran, nothing
+  issued, XP 0 before and after.
+- Same claim with `player` set to a different address:
+  `{"verdict":"refused", "reason":"the claim's player is not the
+  session's proven address"}`.
+
+### (5) GET /sheet verdicts
+
+- Primus (mainnet, ceremony-v1): "legacy-encrypted", 1 entry.
+- Wren (testnet, message-v1): "legacy-encrypted", 2 entries.
+- A characterless testnet address: "none".
+
+### (6) A wall found and fixed during the rehearsal
+
+The first match-positive poll timed out: the status handler scanned
+the PLAYER's account history for the existence check, and a busy
+mainnet wallet pages for minutes. Fix: house-side scans
+(`fetchHouseTrail`) — genesis is always a house-issued Payment, so
+the house's own history answers existence exactly, and a v1.3 trail
+is entirely house-issued. Player-side scans remain only where a
+legacy trail must be opened with its key (unchanged legacy paths)
+and as the /sheet fallback for the legacy verdict.
+
+Mainnet float check after the rehearsal: house balance 1,999,909
+drops — untouched. No mainnet issuance of any kind ran.
+
 ## Additional test — ceremony_key creation shape (FORMAT B4)
 
 After the v1.2 amendment landed, /create was extended with the B4

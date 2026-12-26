@@ -101,6 +101,19 @@ const FIXED_MESSAGE = "BLOODCART-KEY v1";
 const MEMO_TYPE_HEX = X.bytesToHex(X.ascii("BLOODCART/1"));
 const ZERO_PREV = "0".repeat(64);
 
+// ---------------- FORMAT v1.3: the front door (SignIn enrollment) ----
+// Amendment v1.3 (FORMAT.md sections C1-C8): real-wallet enrollment
+// proves control of the claimed address with a Xaman SignIn payload;
+// the trail is PLAINTEXT (no envelope, no key); a house session
+// (HMAC token, SESSION_SECRET) binds creation and claims to the
+// proven address. Legacy credential shapes above are untouched.
+const ENROLL_MEMO_TYPE_HEX = X.bytesToHex(X.ascii("BLOODCART-ENROLL/1"));
+const SESSION_TTL_MS = 2 * 60 * 60 * 1000; // FORMAT C5: two hours
+const SIGNIN_START_PER_ADDRESS_PER_HOUR = 10; // in-memory, per isolate
+const signinStarts = new Map(); // address -> [epoch ms, ...]
+const XAMAN_API_BASE = "https://xaman.app/api/v1/platform";
+const XAMAN_UA = "BloodGrimoire-House/0.1 (+https://bloodgrimoire.com)";
+
 // The published template transaction (FORMAT.md v1.2 ceremony
 // credential). Every field is fixed except Account / SigningPubKey /
 // TxnSignature. The template is sign-only in the player's wallet; it is
@@ -266,6 +279,94 @@ async function fetchTrail(profile, address, keyBytes) {
   return { records, plains };
 }
 
+// Raw memo scan (v1.3): every BLOODCART/1 and BLOODCART-ENROLL/1 memo
+// on the address, in trail order. No decryption — the caller decides
+// what the MemoData means (envelope bytes or plaintext records).
+async function fetchTrailAny(profile, address) {
+  const entries = [], enrollments = [];
+  let marker = null;
+  do {
+    const params = { account: address, ledger_index_min: -1, ledger_index_max: -1, limit: 100, forward: false };
+    if (marker) params.marker = marker;
+    const res = await X.rpc(profile.rpc, "account_tx", params);
+    for (const item of res.transactions || []) {
+      const tx = item.tx || item.tx_json;
+      for (const m of tx.Memos || []) {
+        const type = (m.Memo.MemoType || "").toUpperCase();
+        if (type === MEMO_TYPE_HEX) entries.push([tx.ledger_index, m.Memo.MemoData]);
+        else if (type === ENROLL_MEMO_TYPE_HEX) enrollments.push([tx.ledger_index, m.Memo.MemoData]);
+      }
+    }
+    marker = res.marker || null;
+  } while (marker);
+  entries.sort((a, b) => a[0] - b[0]);
+  enrollments.sort((a, b) => a[0] - b[0]);
+  const decode = (hex) => {
+    try { return JSON.parse(new TextDecoder().decode(X.hexToBytes(hex))); }
+    catch (e) { return null; }
+  };
+  return {
+    memoCount: entries.length,
+    entries: entries.map(([, h]) => X.hexToBytes(h)),
+    enrollments: enrollments.map(([, h]) => decode(h)).filter(Boolean),
+  };
+}
+
+// House-side scan: every BLOODCART/1 / BLOODCART-ENROLL/1 memo the
+// HOUSE issued TO this address. Genesis is always a game-issued
+// house Payment (FORMAT s.2), so this answers "has a character"
+// exactly, and a v1.3 trail is entirely house-issued — while staying
+// small no matter how busy the player's own wallet is. (Player-side
+// scans of a busy wallet page for minutes; the match path learned
+// this on Mike's own wallet during the door rehearsal.)
+async function fetchHouseTrail(profile, env, address) {
+  const house = profileHouseAddress(env, profile);
+  const entries = [], enrollments = [];
+  let marker = null;
+  do {
+    const params = { account: house, ledger_index_min: -1, ledger_index_max: -1, limit: 100, forward: false };
+    if (marker) params.marker = marker;
+    const res = await X.rpc(profile.rpc, "account_tx", params);
+    for (const item of res.transactions || []) {
+      const tx = item.tx || item.tx_json;
+      if (tx.Destination !== address) continue;
+      for (const m of tx.Memos || []) {
+        const type = (m.Memo.MemoType || "").toUpperCase();
+        if (type === MEMO_TYPE_HEX) entries.push([tx.ledger_index, m.Memo.MemoData]);
+        else if (type === ENROLL_MEMO_TYPE_HEX) enrollments.push([tx.ledger_index, m.Memo.MemoData]);
+      }
+    }
+    marker = res.marker || null;
+  } while (marker);
+  entries.sort((a, b) => a[0] - b[0]);
+  enrollments.sort((a, b) => a[0] - b[0]);
+  const decode = (hex) => {
+    try { return JSON.parse(new TextDecoder().decode(X.hexToBytes(hex))); }
+    catch (e) { return null; }
+  };
+  return {
+    memoCount: entries.length,
+    entries: entries.map(([, h]) => X.hexToBytes(h)),
+    enrollments: enrollments.map(([, h]) => decode(h)).filter(Boolean),
+  };
+}
+
+// Parse a v1.3 plaintext trail: MemoData bytes ARE the canonical
+// record bytes. Returns null when any entry is not a record (i.e.
+// the trail is a legacy encrypted one, or damaged).
+function parsePlainTrail(rawEntries) {
+  const records = [], plains = [];
+  for (const raw of rawEntries) {
+    let rec = null;
+    try { rec = JSON.parse(new TextDecoder().decode(raw)); } catch (e) { /* not plaintext */ }
+    if (!rec || typeof rec !== "object" || rec.v === undefined ||
+        rec.seq === undefined || !rec.kind || !rec.type || !rec.data || !rec.prev)
+      return null;
+    records.push(rec); plains.push(raw);
+  }
+  return { records, plains };
+}
+
 // Port of tools/recompute.py derive_sheet (FORMAT.md s.6 + A1/A2).
 async function deriveSheet(records, plains) {
   let prev = ZERO_PREV;
@@ -347,6 +448,122 @@ async function issueEntry(profile, kp, destination, keyBytes, record) {
   throw new Error("tx not validated within 30s");
 }
 
+// v1.3 issuance: the MemoData is the canonical record bytes
+// themselves (no envelope). extraMemos ride the same transaction
+// (the genesis transaction carries the BLOODCART-ENROLL/1 memo).
+async function issueEntryPlain(profile, kp, destination, record, extraMemos = []) {
+  const raw = canonical(record);
+  const memos = [{ Memo: { MemoType: MEMO_TYPE_HEX, MemoData: X.bytesToHex(raw) } }, ...extraMemos];
+  const info = await X.rpc(profile.rpc, "account_info", { account: kp.address, strict: true, ledger_index: "current" });
+  if (info.error || !info.account_data)
+    throw new Error("house account is not funded/activated on " + profile.name + " (" + (info.error || "no account_data") + ")");
+  const ledger = await X.rpc(profile.rpc, "ledger_current", {});
+  const tx = {
+    TransactionType: 0, Flags: 2147483648,
+    Sequence: info.account_data.Sequence,
+    LastLedgerSequence: ledger.ledger_current_index + 20,
+    Amount: "1", Fee: profile.feeDrops,
+    Account: kp.address, Destination: destination,
+    Memos: memos,
+  };
+  const signed = await X.signTx(tx, kp);
+  const sub = await X.rpc(profile.rpc, "submit", { tx_blob: signed.blob });
+  if (!sub.engine_result || !sub.engine_result.startsWith("tes"))
+    throw new Error("submit failed: " + (sub.engine_result || JSON.stringify(sub).slice(0, 200)));
+  for (let i = 0; i < 30; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    const res = await X.rpc(profile.rpc, "tx", { transaction: signed.id, binary: false });
+    if (res.validated) {
+      const engine = res.meta && res.meta.TransactionResult;
+      if (engine !== "tesSUCCESS") throw new Error("tx validated with " + engine);
+      return { type: record.type, xp: record.data.xp || 0, tx_hash: signed.id, ledger_index: res.ledger_index };
+    }
+  }
+  throw new Error("tx not validated within 30s");
+}
+
+// ---------------- Xaman access (v1.3 door) ----------------
+// Direct from the Worker when xumm.app accepts Cloudflare egress;
+// otherwise via the hermes-hq relay (env XAMAN_RELAY_URL +
+// XAMAN_RELAY_SECRET): the relay performs the same call from the
+// box's egress with the app credentials held on the box only.
+async function xamanCall(env, method, path, body) {
+  if (env.XAMAN_RELAY_URL) {
+    if (!env.XAMAN_RELAY_SECRET) throw new Error("relay configured without XAMAN_RELAY_SECRET");
+    const r = await fetch(env.XAMAN_RELAY_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-relay-secret": env.XAMAN_RELAY_SECRET, "User-Agent": XAMAN_UA },
+      body: JSON.stringify({ method, path, body: body || null }),
+    });
+    if (!r.ok) throw new Error("xaman relay answered " + r.status);
+    const out = await r.json();
+    if (out.status >= 400) throw new Error("xaman answered " + out.status + " via relay");
+    return out.json;
+  }
+  if (!env.XAMAN_API_KEY || !env.XAMAN_API_SECRET)
+    throw new Error("xaman app credentials are not configured on the house (XAMAN_API_KEY / XAMAN_API_SECRET)");
+  const r = await fetch(XAMAN_API_BASE + path, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": env.XAMAN_API_KEY,
+      "x-api-secret": env.XAMAN_API_SECRET,
+      "User-Agent": XAMAN_UA,
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!r.ok) throw new Error("xaman answered " + r.status);
+  return r.json();
+}
+
+// ---------------- house sessions (FORMAT C5) ----------------
+const b64urlEncode = (bytes) => {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 8192)
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+};
+const b64urlDecode = (s) => {
+  const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+};
+async function hmacKey(env) {
+  if (!env.SESSION_SECRET) throw new Error("house session secret is not configured (SESSION_SECRET)");
+  return crypto.subtle.importKey("raw", X.ascii(env.SESSION_SECRET),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+}
+async function issueSession(env, { address, network, signinUuid, signinTxid }) {
+  const payload = {
+    a: address, n: network, u: signinUuid, t: signinTxid || "",
+    exp: Date.now() + SESSION_TTL_MS,
+  };
+  const body = b64urlEncode(X.ascii(JSON.stringify(payload)));
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", await hmacKey(env), X.ascii(body)));
+  return body + "." + b64urlEncode(sig);
+}
+async function verifySession(env, token, network) {
+  if (typeof token !== "string" || !token.includes("."))
+    throw new Error("a house session is required — prove the wallet first (SignIn)");
+  const [body, sig] = token.split(".");
+  let ok = false;
+  try {
+    ok = await crypto.subtle.verify("HMAC", await hmacKey(env),
+      b64urlDecode(sig), X.ascii(body));
+  } catch (e) { ok = false; }
+  if (!ok) throw new Error("session does not verify");
+  let payload;
+  try { payload = JSON.parse(new TextDecoder().decode(b64urlDecode(body))); }
+  catch (e) { throw new Error("session is malformed"); }
+  if (!payload.a || payload.exp < Date.now()) throw new Error("session has expired — prove the wallet again");
+  if (network && payload.n !== network)
+    throw new Error("session is for " + payload.n + ", not " + network);
+  return { address: payload.a, network: payload.n, signinUuid: payload.u, signinTxid: payload.t };
+}
+
+const ADDRESS_RE = /^r[1-9A-HJ-NP-Za-km-z]{25,34}$/;
+
 // ---------------- claim replay (port of tools/claimcheck.mjs) ----------------
 async function replay(claim) {
   // GAME_WASM is a WebAssembly.Module bound at deploy time (Cloudflare
@@ -382,6 +599,233 @@ async function replay(claim) {
     greens_docked: Math.round(r[4]), reds_killed: Math.round(r[5]),
     whales_killed: Math.round(r[6]),
   };
+}
+
+// ---------------- v1.3 front-door routes ----------------
+async function doSigninStart(env, body) {
+  const profile = activeProfile(env, body.network);
+  const address = body.address;
+  if (!address || !ADDRESS_RE.test(address)) return refuse("a valid wallet address is required", {}, 400);
+  const now = Date.now();
+  const recent = (signinStarts.get(address) || []).filter((t) => now - t < 3600000);
+  if (recent.length >= SIGNIN_START_PER_ADDRESS_PER_HOUR)
+    return refuse("too many sign-in starts for this address this hour");
+  recent.push(now); signinStarts.set(address, recent);
+  let payload;
+  try {
+    payload = await xamanCall(env, "POST", "/payload", {
+      txjson: { TransactionType: "SignIn" },
+      options: { submit: false, expire: 5 },
+      custom_meta: { instruction: "Prove this wallet is yours — Blood Grimoire Cartridge Loader sign-in" },
+    });
+  } catch (e) { return refuse(e.message, {}, 502); }
+  console.log(JSON.stringify({ event: "signin-start", network: profile.name, player: address, uuid: payload.uuid }));
+  return json({
+    verdict: "started", network: profile.name, address,
+    uuid: payload.uuid,
+    sign_url: payload.next && payload.next.always,
+    qr_png: payload.refs && payload.refs.qr_png,
+    expires_in_min: 5,
+  });
+}
+
+async function doSigninStatus(env, url) {
+  const profile = activeProfile(env, url.searchParams.get("network"));
+  const uuid = url.searchParams.get("uuid");
+  const address = url.searchParams.get("address");
+  if (!uuid || !address || !ADDRESS_RE.test(address))
+    return refuse("uuid and a valid claimed address are required", {}, 400);
+  let payload;
+  try { payload = await xamanCall(env, "GET", "/payload/" + encodeURIComponent(uuid)); }
+  catch (e) { return refuse(e.message, {}, 502); }
+  const meta = payload.meta || {}, resp = payload.response || {};
+  if (meta.signed && meta.resolved) {
+    if (resp.account !== address)
+      return json({ status: "refused", network: profile.name,
+        reason: "the sign-in proved a different account than the address claimed",
+        signed_account: resp.account || null });
+    const trail = await fetchHouseTrail(profile, env, address);
+    const session = await issueSession(env, {
+      address, network: profile.name, signinUuid: uuid, signinTxid: resp.txid || "",
+    });
+    console.log(JSON.stringify({ event: "signin-match", network: profile.name, player: address, uuid }));
+    return json({ status: "signed", network: profile.name, address, session,
+      exists: trail.memoCount > 0, signin_txid: resp.txid || null });
+  }
+  if (meta.resolved || meta.cancelled || meta.expired)
+    return json({ status: "closed", network: profile.name,
+      reason: meta.cancelled ? "cancelled" : meta.expired ? "expired" : "resolved unsigned" });
+  return json({ status: "pending", network: profile.name });
+}
+
+async function doCreateV13(env, body) {
+  const profile = activeProfile(env, body.network);
+  let session;
+  try { session = await verifySession(env, body.session, profile.name); }
+  catch (e) { return refuse(e.message); }
+  const address = session.address;
+  const name = body.name, cls = body.class;
+  if (!name || !cls) return refuse("name and class are required", {}, 400);
+  if (!(cls in CLASS_BAND)) return refuse("unknown class: " + cls);
+  if (!(typeof name === "string" && name.length >= 1 && name.length <= 32 && /^[\x20-\x7e]+$/.test(name)))
+    return refuse("name out of bounds (1-32 printable ASCII)");
+  rollDay();
+  if ((capState.creates.get(address) || 0) >= CAPS.createPerAddressPerDay)
+    return refuse("creation cap reached: 1 character per address per day");
+  if (capState.issued >= CAPS.globalIssuancePerDay)
+    return refuse("global daily issuance cap reached (" + CAPS.globalIssuancePerDay + "/day)");
+  // One live character per address, under ANY format version (C6):
+  // an address carrying any BLOODCART/1 trail is refused a second.
+  const existing = await fetchHouseTrail(profile, env, address);
+  if (existing.memoCount > 0)
+    return refuse("this address already has a cartridge trail");
+
+  const band = CLASS_BAND[cls];
+  const stats = {};
+  for (const s of STATS) {
+    const [lo, hi] = band[s];
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    stats[s] = lo + (buf[0] % (hi - lo + 1));
+  }
+  const record = {
+    v: 1, seq: 0, kind: "game", type: "genesis",
+    data: { name, class: cls, stats, ability: CLASS_ABILITY[cls] },
+    prev: ZERO_PREV,
+  };
+  const house = profileHouseAddress(env, profile);
+  const enrollment = {
+    v: 1, kind: "bloodcart-enrollment", door: "signin-v1.3",
+    player: address, name, class: cls,
+    signin_uuid: session.signinUuid, signin_txid: session.signinTxid,
+    house, network: profile.name,
+  };
+  const enrollMemo = { Memo: {
+    MemoType: ENROLL_MEMO_TYPE_HEX,
+    MemoData: X.bytesToHex(X.ascii(JSON.stringify(enrollment))),
+  } };
+  let kp;
+  try { kp = await houseKeypair(env, profile); }
+  catch (e) { return refuse(e.message); }
+  const landed = await issueEntryPlain(profile, kp, address, record, [enrollMemo]);
+  capState.creates.set(address, (capState.creates.get(address) || 0) + 1);
+  capState.issued += 1;
+  console.log(JSON.stringify({ event: "create", door: "signin-v1.3", network: profile.name,
+    player: address, basis: "signin-session", tx_hash: landed.tx_hash }));
+  return json({
+    verdict: "created", door: "signin-v1.3", network: profile.name,
+    tx_hash: landed.tx_hash, ledger_index: landed.ledger_index,
+    address, name, class: cls, ability: CLASS_ABILITY[cls], stats,
+    verification_basis: "signin-session",
+  });
+}
+
+async function doClaimV13(env, body) {
+  const profile = activeProfile(env, body.network);
+  let session;
+  try { session = await verifySession(env, body.session, profile.name); }
+  catch (e) { return refuse(e.message); }
+  const claim = {
+    player: body.player || body.address,
+    seed: body.seed,
+    config: body.config || null,
+    steps: body.steps || body.inputs,
+    result: body.result,
+  };
+  if (!claim.player || claim.seed === undefined || !Array.isArray(claim.steps) || !claim.result)
+    return refuse("claim requires player/address, seed, steps/inputs and result", {}, 400);
+  if (claim.player !== session.address)
+    return refuse("the claim's player is not the session's proven address");
+  rollDay();
+  if ((capState.claims.get(claim.player) || 0) >= CAPS.claimPerAddressPerDay)
+    return refuse("claim cap reached: " + CAPS.claimPerAddressPerDay + " verified claims per address per day");
+
+  const raw = await fetchHouseTrail(profile, env, claim.player);
+  if (raw.memoCount === 0) return refuse("no cartridge for this address");
+  const trail = parsePlainTrail(raw.entries);
+  if (!trail) return refuse("this address holds a legacy encrypted cartridge — claims for it run on the legacy path");
+  const { records, plains } = trail;
+  const sheet = await deriveSheet(records, plains);
+  if (!sheet.ok) return refuse("the trail does not open: " + sheet.reason);
+
+  if (claim.config) {
+    for (const [k, v] of Object.entries(sheet.config))
+      if (claim.config[k] !== v)
+        return refuse("config mismatch on " + k, { derived: sheet.config, claimed: claim.config });
+  }
+  let replayed;
+  try { replayed = await replay({ seed: claim.seed, config: sheet.config, steps: claim.steps }); }
+  catch (e) { return refuse("replay failed to run", { error: String(e && e.message || e).slice(0, 300) }); }
+  const claimedResult = {};
+  for (const k of ["score", "waves_cleared", "greens_docked", "reds_killed", "whales_killed"])
+    claimedResult[k] = parseInt(claim.result[k], 10);
+  if (JSON.stringify(replayed) !== JSON.stringify(claimedResult))
+    return refuse("replay mismatch", { claimed: claimedResult, replayed });
+
+  capState.claims.set(claim.player, (capState.claims.get(claim.player) || 0) + 1);
+  const xpGain = 10 * replayed.waves_cleared + 2 * replayed.greens_docked;
+  const newRecords = [];
+  let seq = records.length;
+  let prev = records.length ? await chainHash(plains[plains.length - 1]) : ZERO_PREV;
+  if (xpGain > 0) {
+    newRecords.push({ v: 1, seq, kind: "game", type: "xp_gain", data: { xp: xpGain }, prev });
+    seq += 1; prev = await chainHash(canonical(newRecords[newRecords.length - 1]));
+  }
+  for (let i = 0; i < replayed.whales_killed; i++) {
+    newRecords.push({ v: 1, seq, kind: "game", type: "boss_kill", data: { xp: 25, boss: "The Whale" }, prev });
+    seq += 1; prev = await chainHash(canonical(newRecords[newRecords.length - 1]));
+  }
+  if (capState.issued + newRecords.length > CAPS.globalIssuancePerDay)
+    return refuse("global daily issuance cap reached (" + CAPS.globalIssuancePerDay + "/day)");
+  let issued = [];
+  if (newRecords.length) {
+    let kp;
+    try { kp = await houseKeypair(env, profile); }
+    catch (e) { return refuse(e.message); }
+    for (const rec of newRecords) issued.push(await issueEntryPlain(profile, kp, claim.player, rec));
+    capState.issued += issued.length;
+  }
+  console.log(JSON.stringify({ event: "claim", door: "signin-v1.3", network: profile.name,
+    player: claim.player, basis: "signin-session",
+    verdict: issued.length ? "issued" : "verified-no-rewards",
+    issued: issued.map((i) => i.tx_hash) }));
+  const afterRaw = await fetchHouseTrail(profile, env, claim.player);
+  const after = parsePlainTrail(afterRaw.entries);
+  const afterSheet = after ? await deriveSheet(after.records, after.plains) : { ok: false };
+  return json({
+    verdict: issued.length ? "issued" : "verified-no-rewards",
+    door: "signin-v1.3", network: profile.name, address: claim.player,
+    replayed_result: replayed, issued, verification_basis: "signin-session",
+    xp_before: sheet.xp, level_before: sheet.level,
+    xp_after: afterSheet.ok ? afterSheet.xp : null,
+    level_after: afterSheet.ok ? afterSheet.level : null,
+  });
+}
+
+async function doSheet(env, url) {
+  const profile = activeProfile(env, url.searchParams.get("network"));
+  const address = url.searchParams.get("address");
+  if (!address || !ADDRESS_RE.test(address)) return refuse("a valid address is required", {}, 400);
+  let raw = await fetchHouseTrail(profile, env, address);
+  if (raw.memoCount === 0) {
+    // No house-issued entries: a legacy trail would still show on the
+    // player's own history — check there before answering "none".
+    raw = await fetchTrailAny(profile, address);
+    if (raw.memoCount === 0) return json({ verdict: "none", network: profile.name, address });
+  }
+  const trail = parsePlainTrail(raw.entries);
+  if (!trail)
+    return json({ verdict: "legacy-encrypted", network: profile.name, address,
+      entries: raw.memoCount,
+      note: "this trail opens under its own version's path (message-v1 / ceremony-v1)" });
+  const sheet = await deriveSheet(trail.records, trail.plains);
+  if (!sheet.ok) return refuse("the trail does not open: " + sheet.reason);
+  return json({
+    verdict: "ok", network: profile.name, address,
+    sheet: { name: sheet.name, class: sheet.cls, ability: sheet.ability,
+      xp: sheet.xp, level: sheet.level, stats: sheet.stats, events: sheet.events },
+    enrollment: raw.enrollments.length ? raw.enrollments[raw.enrollments.length - 1] : null,
+  });
 }
 
 // ---------------- routes ----------------
@@ -547,34 +991,64 @@ async function mainnetChecks(env) {
   return out;
 }
 
+async function handleRequest(req, env) {
+  const url = new URL(req.url);
+  try {
+    if (req.method === "GET" && url.pathname === "/") {
+      const active = activeProfile(env);
+      return json({
+        service: "bloodcart-house",
+        format: "BLOODCART/1 (FORMAT.md v1.1 + v1.2 credentials + v1.3 front door)",
+        routing: "house.bloodgrimoire.com (go-live mandate 2026-12-26) + workers.dev test route",
+        profiles: {
+          mainnet: PROFILES.mainnet.label,
+          testnet: PROFILES.testnet.label,
+          active: active.name,
+        },
+        caps: CAPS,
+        endpoints: ["POST /create", "POST /claim", "GET /checks/mainnet",
+          "POST /signin/start", "GET /signin/status", "GET /sheet"],
+      });
+    }
+    if (req.method === "GET" && url.pathname === "/checks/mainnet")
+      return json(await mainnetChecks(env));
+    if (req.method === "POST" && url.pathname === "/signin/start")
+      return await doSigninStart(env, await req.json());
+    if (req.method === "GET" && url.pathname === "/signin/status")
+      return await doSigninStatus(env, url);
+    if (req.method === "GET" && url.pathname === "/sheet")
+      return await doSheet(env, url);
+    if (req.method === "POST" && url.pathname === "/create") {
+      const body = await req.json();
+      // FORMAT v1.3: a house session is the front-door credential.
+      if (body.session) return await doCreateV13(env, body);
+      return await doCreate(env, body);
+    }
+    if (req.method === "POST" && url.pathname === "/claim") {
+      const body = await req.json();
+      if (body.session) return await doClaimV13(env, body);
+      return await doClaim(env, body);
+    }
+    return json({ error: "not found" }, 404);
+  } catch (e) {
+    return json({ verdict: "error", reason: String(e && e.message || e).slice(0, 400) }, 500);
+  }
+}
+
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type",
+  "Access-Control-Max-Age": "86400",
+};
+
 export default {
   async fetch(req, env) {
-    const url = new URL(req.url);
-    try {
-      if (req.method === "GET" && url.pathname === "/") {
-        const active = activeProfile(env);
-        return json({
-          service: "bloodcart-house",
-          format: "BLOODCART/1 (FORMAT.md v1.1 + v1.2 template credential)",
-          routing: "house.bloodgrimoire.com (go-live mandate 2026-12-26) + workers.dev test route",
-          profiles: {
-            mainnet: PROFILES.mainnet.label,
-            testnet: PROFILES.testnet.label,
-            active: active.name,
-          },
-          caps: CAPS,
-          endpoints: ["POST /create", "POST /claim", "GET /checks/mainnet"],
-        });
-      }
-      if (req.method === "GET" && url.pathname === "/checks/mainnet")
-        return json(await mainnetChecks(env));
-      if (req.method === "POST" && url.pathname === "/create")
-        return await doCreate(env, await req.json());
-      if (req.method === "POST" && url.pathname === "/claim")
-        return await doClaim(env, await req.json());
-      return json({ error: "not found" }, 404);
-    } catch (e) {
-      return json({ verdict: "error", reason: String(e && e.message || e).slice(0, 400) }, 500);
-    }
+    if (req.method === "OPTIONS")
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    const res = await handleRequest(req, env);
+    const out = new Response(res.body, res);
+    for (const [k, v] of Object.entries(CORS_HEADERS)) out.headers.set(k, v);
+    return out;
   },
 };

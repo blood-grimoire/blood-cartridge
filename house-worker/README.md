@@ -13,6 +13,27 @@ template-transaction credential).
 - `GET /` — service info, profiles, caps.
 - `GET /checks/mainnet` — read-only mainnet checks (server_info,
   house account_info). Spends nothing.
+- `POST /signin/start` — FORMAT v1.3 front door: `{address,
+  [network]}` creates a Xaman SignIn payload (`txjson`
+  `{"TransactionType":"SignIn"}`, options submit:false + expire:5)
+  and returns `{uuid, sign_url, qr_png}`.
+- `GET /signin/status?uuid&address[&network]` — polls the payload.
+  A session is issued ONLY when the payload stands resolved and
+  signed AND its returned account equals the claimed address
+  (FORMAT C2: claim, proof, match). The response also reports
+  whether a character already exists for the address.
+- `GET /sheet?address[&network]` — public rebuild: the v1.3 sheet
+  derived from the plaintext trail, or the `legacy-encrypted` /
+  `none` verdicts. Reading needs no credential (FORMAT C3).
+- `POST /create` with `{session, name, class}` — the v1.3 creation:
+  the address comes from the verified house session; stats roll in
+  the A2 bands; the genesis is a PLAINTEXT record plus the
+  `BLOODCART-ENROLL/1` enrollment memo (FORMAT C4/C6). An address
+  carrying any BLOODCART/1 trail is refused a second genesis.
+- `POST /claim` with `{session, ...}` — the v1.3 claim: the claim's
+  player must equal the session's proven address; the sheet derives
+  from the plaintext trail; replay and rewards as below, issued as
+  plaintext entries (FORMAT C7).
 - `POST /create` — `{name, class, address, signature_hex | template_blob,
   [public_key], [network]}`. Verifies the credential against the
   account's Ed25519 master key, rolls stats inside the FORMAT A2 bands,
@@ -77,5 +98,16 @@ House seeds exist only as Worker secrets (`HOUSE_SEED_TESTNET`,
 files. They are never printed, committed, or logged. Beta shape: cap
 state is in-memory per isolate; the Bloodlock judge is the production
 shape for anything of value.
+
+The v1.3 door adds three more Worker secrets, set by
+`set_secrets.py` from their lab files: `XAMAN_API_KEY` and
+`XAMAN_API_SECRET` (the xrpl.blood app credentials, from
+`cartridge-lab/xaman-app.json`) and `SESSION_SECRET` (the HMAC key
+for house sessions; a copy stands in a mode-600 lab file). Xaman is
+called DIRECTLY from the Worker with the declared User-Agent
+`BloodGrimoire-House/0.1 (+https://bloodgrimoire.com)` — the egress
+test of 2026-12-26 passed on the first creation, so the hermes-hq
+relay branch in `xamanCall` (env `XAMAN_RELAY_URL` /
+`XAMAN_RELAY_SECRET`) stands dormant and unconfigured.
 
 See TEST-RECEIPTS.md for the full test record.
