@@ -179,8 +179,20 @@ is the intended shape.
 7. **Beta shape, stated:** house seeds live in Worker secrets and cap
    state is in-memory per isolate (resets on restart). The Bloodlock
    judge is the production shape for anything of value.
-8. FORMAT.md carried no v1.2 amendment at build time; the template
-   implemented is exactly the one in the build brief (Payment,
-   Destination = active profile's house, Amount "1", Fee "10",
-   Sequence 0, Flags 2147483648, one memo MemoType hex("BLOODCART-KEY"),
-   MemoData hex("v1")).
+8. FORMAT.md v1.2 (the A′ build) landed in the repo during this build
+   (commit 481f6d6). Its Section B2 template is field-for-field the
+   template in the build brief, and the deployed verification matches
+   it (including "no other field is present"). Section B4's
+   `ceremony_key` creation shape was added for parity after the v1.2
+   text landed — see the additional test below.
+
+## Additional test — ceremony_key creation shape (FORMAT B4)
+
+After the v1.2 amendment landed, /create was extended with the B4
+shape (`derivation: "ceremony-tx-v1"` + `ceremony_key`) and retested
+through the routed endpoint (testnet profile selected per-request):
+player rBNJPLSZTsh7KQp1MVZCQZnJdU66cBZrXR (Mage "Mira"), genesis tx
+`D52E5A1AF5E32A6B2DFCF27574A4DF75DF522CB39AE297B2557C566D2A3B5DC7`
+(ledger 815122), basis "ceremony-key". Loader-side check with the raw
+ceremony key: CHAIN valid, stats in Mage bands (STR 5, DEX 11, VIT 9,
+INT 18, WIS 14, LUK 7). The key itself is not recorded here.

@@ -143,6 +143,18 @@ async function verifyCredential(env, profile, address, body) {
     account: address, strict: true, ledger_index: "current", queue: false,
   });
   if (info.error || !info.account_data) throw new Error("account not found on " + profile.name);
+  if (body.ceremony_key) {
+    // FORMAT B4 creation shape: the loader ran the ceremony itself and
+    // presents the derived key directly. There is no signature for the
+    // house to verify in this shape — the key IS the credential, and
+    // the basis is recorded honestly as loader-derived. (The blob
+    // shape below is the house-verifiable form of the same ceremony.)
+    if (body.derivation !== "ceremony-tx-v1")
+      throw new Error("ceremony_key requires derivation \"ceremony-tx-v1\"");
+    if (!/^[0-9a-fA-F]{64}$/.test(body.ceremony_key))
+      throw new Error("ceremony_key must be 32 bytes of hex");
+    return { key: X.hexToBytes(body.ceremony_key), basis: "ceremony-key" };
+  }
   // The ledger only records SigningPubKey after the account's first
   // outgoing transaction. For a never-sent account, fall back to a
   // caller-supplied public_key — it is not trusted: the address

@@ -35,13 +35,18 @@ template-transaction credential).
 
 1. **Message signature** (lab shape): Ed25519 signature over the fixed
    message `BLOODCART-KEY v1`, hex in `signature_hex`.
-2. **Template transaction** (A′ ceremony shape): a signed, never
-   submitted Payment blob in `template_blob`. Every field is fixed and
-   verified: TransactionType Payment; Destination = the active
-   profile's house account; Amount "1"; Fee "10"; Sequence 0; Flags
-   2147483648 (tfFullyCanonicalSig); exactly one memo with MemoType
-   hex("BLOODCART-KEY") and MemoData hex("v1"); Account = the player;
-   SigningPubKey = the account master key; TxnSignature must verify.
+2. **Template transaction** (A′ ceremony shape, FORMAT B2): a signed,
+   never submitted Payment blob in `template_blob`. Every field is
+   fixed and verified: TransactionType Payment; Destination = the
+   active profile's house account; Amount "1"; Fee "10"; Sequence 0;
+   Flags 2147483648 (tfFullyCanonicalSig); exactly one memo with
+   MemoType hex("BLOODCART-KEY") and MemoData hex("v1"); Account = the
+   player; SigningPubKey = the account master key; TxnSignature must
+   verify; no other field may be present.
+3. **Ceremony key** (FORMAT B4 shape): `derivation: "ceremony-tx-v1"`
+   with `ceremony_key` — the loader ran the ceremony and presents the
+   derived key directly. Nothing is signature-verified in this shape;
+   the basis is recorded as "ceremony-key".
 
 Either way, the cartridge key is SHA-256 of the 64 raw signature bytes.
 **Signature handling:** the signature is used transiently in memory
