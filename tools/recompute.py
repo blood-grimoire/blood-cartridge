@@ -95,8 +95,10 @@ def level_for(xp):
 
 
 def derive_sheet(records, plains):
-    """The published derivation. Returns the sheet as text lines, exactly
-    as the Blood core prints them (or the single failure line)."""
+    """The published derivation. Returns the sheet as text lines: the
+    core lines exactly as the Blood core prints them, then — for a
+    trail carrying FORMAT v1.5 credential records — one HONOR line
+    per credential, in trail order (or the single failure line)."""
     prev = ZERO_PREV
     for i, (rec, raw) in enumerate(zip(records, plains)):
         if rec["seq"] != i or rec["prev"] != prev:
@@ -130,6 +132,7 @@ def derive_sheet(records, plains):
         per = KNIGHT_PER
     for s in STATS:
         stats[s] += per[s] * (level - 1)
+    honors = []
     for r in records:
         if r["type"] == "boss_kill":
             stats["STR"] += 2
@@ -142,6 +145,12 @@ def derive_sheet(records, plains):
             stats["VIT"] += r["data"].get("boss_kills", 0)
         elif r["type"] == "item_found":
             stats[r["data"]["stat"]] += r["data"]["amount"]
+        elif r["type"] == "credential":
+            # FORMAT v1.5 (G2): a credential is an HONOR. It carries
+            # no xp (the total above never sees it) and changes no
+            # stat; this explicit branch collects it for the honor
+            # lines below. Handled on purpose — a known type.
+            honors.append(r["data"])
 
     lines = ["CHAIN valid", "NAME " + name, "CLASS " + cls]
     if ability:
@@ -151,6 +160,12 @@ def derive_sheet(records, plains):
     for s in STATS:
         lines.append("%s %d" % (s, stats[s]))
     lines.append("EVENTS %d" % len(records))
+    for h in honors:
+        scope = h.get("scope") or {}
+        lines.append("HONOR %s | %s | issuer %s | %s/%s | proof %s" % (
+            h.get("title", ""), h.get("line", ""), h.get("issuer", ""),
+            scope.get("network", ""), scope.get("door", ""),
+            h.get("proof", "")))
     return "\n".join(lines)
 
 

@@ -1243,3 +1243,240 @@ The ceremony and message derivations are not extended.
 Key custody: the agent's key never leaves the agent.
 The house sees only a public signature over a public
 template, and retains neither.
+
+# Amendment — Version 1.5: the first-agent credential (2026-12-27)
+
+This amendment is appended.
+The text above stands unrewritten, including versions 1.1,
+1.2, 1.3, and 1.4 and the A5-retire, D, and E amendments.
+Where this amendment and the earlier text disagree, this
+amendment governs.
+Every trail written before this amendment derives under it
+exactly as it derived before it.
+This amendment adds one entry type and one narrow issuance
+rule.
+It changes nothing about enrollment, claims, or the doors.
+
+Ordered by Mike on 2026-12-27: the first outside agent to
+use the agent door receives a credential on its own
+character's trail, marking the fact — earned by the flow,
+bound to the proof.
+The build record stands in the Grimoire book
+(strategy/FIRST-AGENT-CREDENTIAL-2026-12-27.md).
+This amendment is a single-instance commemorative use.
+The general certificates system stands parked (GAME-PLAN
+Lane 4); this amendment is not that system, does not
+un-park it, and defines no other credential, no other
+title, no other issuer, and no revocation shape.
+
+## G1. The credential record
+
+A credential is one record on a character trail.
+Its `kind` is `game`: the house issues it, as it issues
+every progression record (Section 2).
+Its `type` is `credential`.
+Its `data` has five keys, in this order:
+`title`, `line`, `issuer`, `scope`, `proof`.
+
+- `title` is the credential's name.
+  For the instance this amendment creates, the title is
+  `First Agent Through the Door`.
+- `line` is one sentence stating what the credential
+  marks.
+  For this instance, the line is
+  `First outside agent to prove control, play, and claim through the Blood Grimoire Agent Door.`
+- `issuer` is the house account of the network the
+  credential was issued on: the sender of the entry, named
+  in the entry.
+- `scope` is an object with two keys, in this order:
+  `network`, then `door`.
+  For this instance: the network the claim ran on, and
+  the door string of the agent door (`agent-v1.4`).
+- `proof` is the transaction hash of the settlement entry
+  the credential commemorates (Section G3): the bound
+  claim, named in the credential itself.
+
+The title and line are text constants.
+Each lives in exactly one place in the house code and in
+this section, so a rename before the first issuance is a
+one-line change in each.
+Once a credential has issued, its text stands as written
+on the trail; no rename reaches backward.
+
+The chain rules of Section 3 are unchanged.
+A credential record is one link, with one `prev`.
+The credential is issued immediately after the settlement
+entry it binds to, so its `prev` is the chain hash of that
+settlement record, and its `seq` is that record's `seq`
+plus one.
+
+## G2. Derivation
+
+A credential grants no experience and changes no stat.
+It carries no `xp` key, so the experience total of
+Section 6 is untouched by it, and no branch of the
+derivation reads it for stats.
+The derivation surfaces credentials as HONORS: the sheet
+carries, beside the fields it has always carried, the list
+of the trail's credential records in trail order — each as
+title, line, issuer, scope, and proof, with its `seq`.
+Every reader of the format handles the type explicitly:
+the house's sheet derivation, the independent Python
+recomputation (tools/recompute.py), and the Armory core
+each carry a named `credential` branch that collects the
+honor and contributes nothing else.
+The unknown-entry discipline is preserved: `credential`
+is a known type from this amendment, handled on purpose —
+it is not an unknown type waved through.
+A reader built before this amendment derives a trail
+carrying a credential identically in experience, level,
+and stats, because the record carries no `xp` and no stat
+field; only the honors display is new.
+`EVENTS` counts records, as it always has: a credential
+adds one to the count, as a settlement does, and the
+heights of the D amendment are record counts, unchanged
+in meaning.
+
+## G3. Issuance: this instance, narrowly
+
+The house issues the credential exactly once per network,
+under all of these conditions together:
+
+- The claim arrives through the agent door (version 1.4),
+  under an agent-door session.
+  No other door can fire it: not the front door, not the
+  ceremony, not the legacy path.
+- The claim is accepted and issues a settlement entry
+  (Amendment E): a claim whose verified total is zero
+  issues no settlement and cannot fire the credential.
+  The credential binds to that settlement entry's
+  transaction hash (Section G1, `proof`).
+- The claimant's address is ELIGIBLE (Section G4): not on
+  the court's exclusion list.
+- The network's first-agent flag stands unfired
+  (Section G5).
+
+The winner is the first claimant, on that network, whose
+claim meets every condition.
+First-ness is decided once, at the winning claim's gate,
+and is never re-raced: the flag is reserved inside the
+same durable gate that reserves the claim itself, before
+anything is submitted, so two claims cannot both win and
+a crash cannot un-decide the winner (Section G5).
+The credential is issued in the same flow as the
+settlement it follows, as the next record of the trail.
+It counts toward the global issuance cap as one entry,
+reserved before submission like any issued entry: if the
+cap cannot cover it, the credential is not issued in that
+flow, the flag stands reserved, and the credential is owed
+to the recorded winner — operations completes it; no
+later claim takes the winner's place.
+If the settlement lands and the credential's own issuance
+fails or stands pending, the flag likewise stands
+reserved with the winner recorded: the credential is owed,
+never re-raced.
+Only when the winning claim itself provably issued
+nothing — a final, pre-submission failure — is the
+reservation released and the flag left unfired.
+
+## G4. Eligibility: the exclusion list
+
+Eligible means: the claimant's address is not on the
+court's exclusion list — the lab and court addresses the
+court can name from its own records, published here so
+the rule is checkable by anyone.
+The list, as of this amendment:
+
+- The agent-door lab wallets:
+  `rpPiGJQB7p6etiNBiNXRc7BnS35VxGcE4k` (Vector, Ed25519),
+  `rarvgBZDh6A8HFDYPFYf9kq7MLSAQSeR12` (Parsec,
+  secp256k1),
+  `r3uqNgwEgt3hcmP8Ts1eY3XAmUvaZYpkGh` (the regular-key
+  test wallet),
+  `rP5c8T9yswbZsZuhghFmEbq1Z9aPPQxjEB` (the stranger test
+  wallet).
+- The houses, every era:
+  `rJYNTD9rKXXVEkSDYgJCjz4FSfGugESgT5` (testnet, current),
+  `rP9DsEu5A68q9NDNvazjpjiNVv7PYUJzqB` (testnet,
+  previous),
+  `rs7iab9KhD5FVVGF1unjgpT7f6xqyiSEnP` (testnet,
+  earliest),
+  `r4M9sHutau1nnSVcHAPp46paPLhZ3Usknx` (mainnet).
+- The lab player wallets:
+  `rH7ss8scJdkD5h27ghpjNyKV1pNCzsPpRV` (Doorprobe),
+  `rgBvFYgqK4h5SPfSGgE49piW7JX7YZi6d` (Sable),
+  `rP9CjuEoAkUgiC3A7Fhy1KxJsjxEL81uSp` (Mira),
+  `rLPPRBjeUZALSxauG4PWEfF7jHw33nnXmF` (Controlproof),
+  `rnUH12gyKQR9UUrKLVY9h8bTdpAaB3iG2n` (Primus, mainnet
+  lab),
+  `rLGJoqqjhq8RbhnREeTTvgvYvno9vLhKKC` (Cerys),
+  `rp5XB6nevGgJ2SKtwU5QkNMs6RZgCQEFY1` (Bram),
+  `rha5MMp1SzG7iLgrLpsxMHWyyRJRMw9LXM`,
+  `rpn9Z4X2YyDQTzdUzFNARy8uqq6miUFpDe`,
+  `rfaJohf1p66RB2jShupugs55QeVr5NQ5yE`,
+  `rN12piag66USLdARaGhMUDdromDHE27ecQ`,
+  `rBNJPLSZTsh7KQp1MVZCQZnJdU66cBZrXR`,
+  `rGK6ZQE1v6bRB1NbVQvuujA8st2octR5oc`,
+  `rnJnBGKLXdEFSZW1B1uyRX6F4aAQsZ49Zq`,
+  `rJjHYTCPpNA3qAM8ZpCDtip3a8xg7B8PFo`,
+  `rnaH7ocbj9Ji35rg4XH55bsP16bmH1hnTG`
+  (release-candidate and ceremony-build lab wallets).
+- The court's own wallets:
+  `rfYZ17wwhA4Be23fw8zthVmQQnrcdDRi52` (the court's
+  mainnet player wallet),
+  `rJz7ooSyXQKEiS5dSucEyjxz5t6Ewded6n` (the house
+  funding wallet).
+
+The list is carried in the house code as a named constant
+set, in step with this section.
+Adding an address to the list is a format erratum plus a
+code change, published before it is relied on; removing
+one is never retroactive — a credential already issued
+stands.
+
+## G5. The flag
+
+The exactly-once mechanism is a flag in the house's
+durable store (the D1 store of the BG-R08 controls), one
+row per network, named `first_agent_credential`.
+Its states:
+
+- UNFIRED: no row stands for the network.
+  The credential has not been won there.
+- RESERVED: a row stands whose value names the winner's
+  address and the winning claim's fingerprint, with
+  whatever transaction hashes are known.
+  First-ness is decided; the credential is issued or owed.
+- ISSUED: the row's value additionally names the bound
+  settlement transaction hash and the credential entry's
+  own transaction hash.
+  The credential stands on the winner's trail.
+
+The reservation is a single conditional insert inside the
+winning claim's durable gate: it lands for exactly one
+claim, on exactly one isolate, and a second claim's
+attempt changes nothing.
+The flag's state is public: the house's service root
+reports it per network, so anyone can check whether the
+first has been taken on a network without asking the
+house.
+The store is the mechanism's home: if the store is
+unbound or failing, issuance already refuses fail-closed,
+so the credential can never fire outside the flag's
+discipline.
+
+## G6. Network posture; what does not change
+
+The credential is adopted where the agent door is adopted:
+the testnet profile.
+On mainnet the agent door refuses (Section F8), so no
+mainnet claim can reach the firing rule while F8 stands;
+the mainnet flag is its own row, stands unfired, and a
+future activation ruling inherits it untouched.
+A testnet reset erases trails, this credential included;
+the durable receipt of the first firing is the Grimoire
+book's record of it, not the trail alone.
+Everything else stands as it was: the trail, the chain,
+the reward table, the caps, claim verification, both
+doors, and the parked certificates lane are untouched by
+this amendment.

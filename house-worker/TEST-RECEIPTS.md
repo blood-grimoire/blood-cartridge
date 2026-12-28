@@ -763,3 +763,58 @@ Fresh agent wallets (seeds in the lab only, mode 600):
 Zero mainnet issuance in this build: every proof above is
 testnet; the mainnet profile was touched only by the two
 refusal probes and read-only sheet checks.
+
+## First-agent credential (FORMAT v1.5) — build proof, 2026-12-27
+
+Built under Mike's order of 2026-12-27 18:44 PT (a
+single-instance commemorative; the general certificates
+system stands parked, GAME-PLAN Lane 4). FORMAT v1.5
+(sections G1-G6) adds the `credential` entry type, the
+honors derivation, the published exclusion list (26 court /
+lab addresses), and the per-network `first_agent_credential`
+flag in the D1 store. Rollback saved first under post-F09
+rules at house-worker/rollbacks/2026-12-27-pre-first-agent-
+credential/ (live modules proven byte-identical to git HEAD
+eab341b before the save; game.wasm a9a43633…, the current
+core). Deploy: deploy.py --network mainnet --write (NETWORK
+binding preserved). Post-deploy: root endpoint carries the
+v1.5 format string and controls.first_agent_credential
+{mainnet: unfired, testnet: unfired}; suspension false/false;
+Terramike /sheet unchanged (3168 XP, level 10, 57 events,
+honors []); mainnet /agent/challenge still refuses 403 (F8).
+
+Rehearsal (b) — construction, derivation, rendering, all
+local, from a synthetic trail built byte-exactly as the
+worker builds it (genesis → settlement → credential, the
+worker's own canonical/chainHash extracted from the patched
+source; the credential's text taken from the patched code's
+FIRST_AGENT_CREDENTIAL constant):
+
+- Patched deriveSheet: honors surfaces the credential
+  (title, line, issuer, scope {testnet, agent-v1.4}, proof,
+  seq 2); XP 36 / level 1 / stats IDENTICAL to the pre-patch
+  deriveSheet (git HEAD) on the same trail, and identical to
+  the same trail without the credential (events 2 → 3).
+- tools/recompute.py (patched): CHAIN valid; core lines
+  identical with and without the credential; one HONOR line
+  appended carrying the title, line, issuer, scope, proof.
+- Armory core (patched): armoryTrailFlavor collects the
+  honor explicitly; the standalone render creates the
+  honors badge ONLY when honors exist (a credential-less
+  character's DOM has no badge element); avatar SVG
+  byte-identical old core vs new core in BOTH themes —
+  light sha256 C6A703DB4D75780C… and dark 7DF1420D91D38B19…,
+  the recorded Armory baselines exactly.
+
+Rehearsal (a) — exclusion proven live: Vector (Ed25519 lab
+wallet, ON the exclusion list) ran the full agent door
+against the live house: challenge → verify (signer master)
+→ harness play (seed 777002) → claim ISSUED, one settlement
+entry, 46 XP, tx
+00EAA0F3F80F94A70B3CB4D631EA59F40C58715935D0E24931A4FAC2741CF7B5,
+ledger 852736. The claim response carried NO credential
+field; Vector's sheet went 2 → 3 events (the settlement
+only) with honors []. After the rehearsal, a direct
+read-only D1 query and the house root both report the flag
+UNFIRED on testnet and mainnet. The live first firing is
+reserved for the first eligible outside agent.

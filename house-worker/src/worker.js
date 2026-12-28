@@ -596,6 +596,7 @@ async function deriveSheet(records, plains) {
   const stats = rolled ? { ...rolled } : { ...KNIGHT_BASE };
   const per = rolled ? (CLASS_PER[cls] || CLASS_PER.Knight) : CLASS_PER.Knight;
   for (const s of STATS) stats[s] += per[s] * (level - 1);
+  const honors = [];
   for (const r of records) {
     if (r.type === "boss_kill") { stats.STR += 2; stats.VIT += 1; }
     else if (r.type === "settlement") {
@@ -606,10 +607,19 @@ async function deriveSheet(records, plains) {
       stats.STR += 2 * kills; stats.VIT += kills;
     }
     else if (r.type === "item_found") stats[r.data.stat] += r.data.amount;
+    else if (r.type === "credential") {
+      // FORMAT v1.5 (G2): a credential is an HONOR. It carries no
+      // xp (the total above never sees it) and changes no stat;
+      // this explicit branch collects it for the sheet's honors
+      // list, in trail order. Handled on purpose — the type is
+      // known, not waved through as unknown.
+      honors.push({ title: r.data.title, line: r.data.line, issuer: r.data.issuer,
+        scope: r.data.scope, proof: r.data.proof, seq: r.seq });
+    }
   }
   return {
     ok: true, name, cls, ability: ability || CLASS_ABILITY[cls] || "",
-    xp, level, stats, events: records.length,
+    xp, level, stats, events: records.length, honors,
     config: { class: cls, ability: ability || CLASS_ABILITY[cls] || "", level, ...stats },
   };
 }
@@ -953,6 +963,111 @@ const agentDoorRefused = (profile) => json({
   reason: "the agent door is not enabled on " + profile.name +
     " — FORMAT v1.4 F8: it opens there when the remaining BG-R08 gate items close (policy-version binding; replay-fixture resolution) and Mike rules activation",
 }, 403);
+
+// ---------------- FORMAT v1.5: the first-agent credential ------------
+// Amendment v1.5 (FORMAT.md sections G1-G6), ordered by Mike
+// 2026-12-27: a single-instance commemorative credential — NOT
+// the general certificates system, which stands parked
+// (GAME-PLAN Lane 4). The house issues it exactly once per
+// network, in the claim flow, to the first ELIGIBLE agent-door
+// claimant whose claim issues a settlement entry. Eligible =
+// not on the court's exclusion list (G4 — the lab and court
+// addresses below, in step with FORMAT.md G4). The credential
+// record (kind "game", type "credential") follows the
+// settlement it binds to on the winner's trail, carries no xp
+// and changes no stat, and surfaces in the sheet as an honor
+// (G2). Exactly-once is a flag in the durable store (G5):
+// reserved inside the winning claim's gate, before anything is
+// submitted; completed with both transaction hashes when the
+// credential lands; left RESERVED (the credential is owed to
+// the recorded winner, never re-raced) whenever the settlement
+// landed or stands pending; released only when the winning
+// claim itself provably issued nothing.
+const FIRST_AGENT_CREDENTIAL = {
+  // The credential's text lives here and in FORMAT.md G1 —
+  // renaming before the first issuance is one line in each.
+  title: "First Agent Through the Door",
+  line: "First outside agent to prove control, play, and claim through the Blood Grimoire Agent Door.",
+};
+const FIRST_AGENT_FLAG = "first_agent_credential";
+const FIRST_AGENT_EXCLUDED = new Set([
+  // the agent-door lab wallets
+  "rpPiGJQB7p6etiNBiNXRc7BnS35VxGcE4k", // Vector (Ed25519)
+  "rarvgBZDh6A8HFDYPFYf9kq7MLSAQSeR12", // Parsec (secp256k1)
+  "r3uqNgwEgt3hcmP8Ts1eY3XAmUvaZYpkGh", // regular-key test wallet
+  "rP5c8T9yswbZsZuhghFmEbq1Z9aPPQxjEB", // stranger test wallet
+  // the houses, every era
+  "rJYNTD9rKXXVEkSDYgJCjz4FSfGugESgT5", // testnet house (current)
+  "rP9DsEu5A68q9NDNvazjpjiNVv7PYUJzqB", // testnet house (previous)
+  "rs7iab9KhD5FVVGF1unjgpT7f6xqyiSEnP", // testnet house (earliest)
+  "r4M9sHutau1nnSVcHAPp46paPLhZ3Usknx", // mainnet house
+  // the lab player wallets
+  "rH7ss8scJdkD5h27ghpjNyKV1pNCzsPpRV", // Doorprobe
+  "rgBvFYgqK4h5SPfSGgE49piW7JX7YZi6d", // Sable
+  "rP9CjuEoAkUgiC3A7Fhy1KxJsjxEL81uSp", // Mira
+  "rLPPRBjeUZALSxauG4PWEfF7jHw33nnXmF", // Controlproof
+  "rnUH12gyKQR9UUrKLVY9h8bTdpAaB3iG2n", // Primus (mainnet lab)
+  "rLGJoqqjhq8RbhnREeTTvgvYvno9vLhKKC", // Cerys
+  "rp5XB6nevGgJ2SKtwU5QkNMs6RZgCQEFY1", // Bram
+  "rha5MMp1SzG7iLgrLpsxMHWyyRJRMw9LXM", // release-candidate lab wallets
+  "rpn9Z4X2YyDQTzdUzFNARy8uqq6miUFpDe",
+  "rfaJohf1p66RB2jShupugs55QeVr5NQ5yE",
+  "rN12piag66USLdARaGhMUDdromDHE27ecQ",
+  "rBNJPLSZTsh7KQp1MVZCQZnJdU66cBZrXR",
+  "rGK6ZQE1v6bRB1NbVQvuujA8st2octR5oc", // ceremony-build lab wallets
+  "rnJnBGKLXdEFSZW1B1uyRX6F4aAQsZ49Zq",
+  "rJjHYTCPpNA3qAM8ZpCDtip3a8xg7B8PFo",
+  "rnaH7ocbj9Ji35rg4XH55bsP16bmH1hnTG",
+  // the court's own wallets
+  "rfYZ17wwhA4Be23fw8zthVmQQnrcdDRi52", // the court's mainnet player wallet
+  "rJz7ooSyXQKEiS5dSucEyjxz5t6Ewded6n", // the house funding wallet
+]);
+// Reserve the network's first-agent flag for this claim. The
+// conditional insert lands for exactly one claim; returns true
+// when THIS claim is the winner.
+async function firstAgentReserve(db, network, winner, fingerprint) {
+  const value = JSON.stringify({ state: "reserved", winner, claim_fingerprint: fingerprint });
+  const ins = await db.prepare(
+    `INSERT INTO flags (network, name, value, updated_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(network, name) DO NOTHING`)
+    .bind(network, FIRST_AGENT_FLAG, value, nowIso()).run();
+  return !!(ins.meta && ins.meta.changes === 1);
+}
+// Replace the flag's value (completion, or a txid learned later).
+async function firstAgentSetValue(db, network, valueObj) {
+  try {
+    await db.prepare("UPDATE flags SET value = ?, updated_at = ? WHERE network = ? AND name = ?")
+      .bind(JSON.stringify(valueObj), nowIso(), network, FIRST_AGENT_FLAG).run();
+  } catch (e) { /* the trail, not the flag row, is the credential's record */ }
+}
+// Release a reservation — ONLY when the winning claim provably
+// issued nothing. Guarded by the recorded winner + fingerprint,
+// so a later winner's row can never be deleted by an earlier
+// claim's cleanup.
+async function firstAgentRelease(db, network, winner, fingerprint) {
+  try {
+    const row = await db.prepare("SELECT value FROM flags WHERE network = ? AND name = ?")
+      .bind(network, FIRST_AGENT_FLAG).first();
+    if (!row) return;
+    const v = JSON.parse(row.value);
+    if (v.state === "reserved" && v.winner === winner && v.claim_fingerprint === fingerprint)
+      await db.prepare("DELETE FROM flags WHERE network = ? AND name = ?")
+        .bind(network, FIRST_AGENT_FLAG).run();
+  } catch (e) { /* best-effort; a stuck reservation fails toward NOT paying a second first */ }
+}
+// The flag's public state for one network (service root, G5).
+async function firstAgentState(db, network) {
+  const row = await db.prepare("SELECT value FROM flags WHERE network = ? AND name = ?")
+    .bind(network, FIRST_AGENT_FLAG).first();
+  if (!row) return { state: "unfired" };
+  try {
+    const v = JSON.parse(row.value);
+    const out = { state: v.state || "reserved", winner: v.winner || null };
+    if (v.claim_txid) out.claim_txid = v.claim_txid;
+    if (v.credential_txid) out.credential_txid = v.credential_txid;
+    return out;
+  } catch (e) { return { state: "reserved", winner: null }; }
+}
 
 async function doAgentChallenge(env, body) {
   const profile = activeProfile(env, body.network);
@@ -1367,12 +1482,29 @@ async function doClaimV13(env, body) {
   }
   if (newRecords.length)
     bumps.push({ network: profile.name, scope: "issued", address: "", k: newRecords.length });
+  // FORMAT v1.5 (G3/G5): if this claim can win the first-agent
+  // credential — agent door, a settlement issuing, an eligible
+  // address — reserve the network's flag NOW, inside the gate,
+  // before anything is submitted. First-ness is decided here,
+  // exactly once, and is never re-raced. A reservation error
+  // never fails the claim; it only means the credential does
+  // not fire in this flow.
+  let credReserved = false;
+  if (newRecords.length && session.door === "agent-v1.4" &&
+      !FIRST_AGENT_EXCLUDED.has(claim.player)) {
+    try { credReserved = await firstAgentReserve(db, profile.name, claim.player, fp); }
+    catch (e) {
+      console.log(JSON.stringify({ event: "first-agent-reserve-error", network: profile.name,
+        player: claim.player, error: String(e && e.message || e).slice(0, 200) }));
+    }
+  }
   let issued = [];
   if (newRecords.length) {
     let kp;
     try { kp = await houseKeypair(env, profile); }
     catch (e) {
       await storeRelease(db, fp, bumps, "house key unavailable: " + String(e.message || e).slice(0, 200));
+      if (credReserved) await firstAgentRelease(db, profile.name, claim.player, fp);
       return refuse(e.message);
     }
     try {
@@ -1384,16 +1516,82 @@ async function doClaimV13(env, body) {
         if (landedEntry.pending) break;
       }
     } catch (e) {
-      if (isFinalIssuanceFailure(e))
+      if (isFinalIssuanceFailure(e)) {
         await storeRelease(db, fp, bumps, "issuance failed finally: " + String(e.message || e).slice(0, 200));
+        // v1.5: the flag reservation is released only when this
+        // claim provably issued nothing. If the settlement landed
+        // (it stands in `issued`), the winner stands and the
+        // credential is owed — never re-raced.
+        if (credReserved && issued.length === 0)
+          await firstAgentRelease(db, profile.name, claim.player, fp);
+      }
       else
         await storeSetOutcome(db, fp, "unknown", { error: String(e.message || e).slice(0, 200) });
       throw e;
     }
   }
+  // FORMAT v1.5 (G3): the credential follows the settlement in
+  // the same flow, once the settlement's transaction hash is
+  // known — the credential binds to it as its proof. No failure
+  // in this step fails the claim: the flag stands RESERVED, the
+  // credential is owed to the recorded winner, and operations
+  // completes it.
+  let credential = null;
+  if (credReserved) {
+    const st = issued.find((i) => i.type === "settlement");
+    credential = { state: "owed", winner: claim.player };
+    if (st && !st.pending) {
+      try {
+        if (await storeBump(db, profile.name, "issued", "", 1, CAPS.globalIssuancePerDay)) {
+          const settlementRec = newRecords[0];
+          const credRecord = { v: 1, seq: settlementRec.seq + 1, kind: "game", type: "credential",
+            data: { title: FIRST_AGENT_CREDENTIAL.title, line: FIRST_AGENT_CREDENTIAL.line,
+              issuer: profileHouseAddress(env, profile),
+              scope: { network: profile.name, door: "agent-v1.4" },
+              proof: st.tx_hash },
+            prev: await chainHash(canonical(settlementRec)) };
+          let kp2 = null;
+          try { kp2 = await houseKeypair(env, profile); } catch (e) { /* owed, below */ }
+          if (kp2) {
+            const landed = await issueEntryPlain(profile, kp2, claim.player, credRecord);
+            if (!landed.pending) {
+              await firstAgentSetValue(db, profile.name, { state: "issued", winner: claim.player,
+                claim_fingerprint: fp, claim_txid: st.tx_hash, credential_txid: landed.tx_hash });
+              credential = { state: "issued", winner: claim.player,
+                tx: landed.tx_hash, ledger_index: landed.ledger_index };
+            } else {
+              await firstAgentSetValue(db, profile.name, { state: "reserved", winner: claim.player,
+                claim_fingerprint: fp, claim_txid: st.tx_hash });
+              credential.note = "the credential transaction is queued on the ledger; it has not been refused — the flag stands reserved to this winner";
+            }
+          } else {
+            credential.note = "house key unavailable at credential issuance; the flag stands reserved to this winner";
+          }
+        } else {
+          credential.note = "the global issuance cap was reached before the credential; the flag stands reserved to this winner";
+        }
+      } catch (e) {
+        // A final failure means nothing was written for the
+        // credential — compensate its counter bump. An unknown
+        // fate keeps the bump, as the house's discipline
+        // requires. Either way the flag stands RESERVED.
+        if (isFinalIssuanceFailure(e))
+          await storeDrop(db, profile.name, "issued", "", 1);
+        credential.note = "credential issuance did not complete (" +
+          String(e && e.message || e).slice(0, 160) + "); the flag stands reserved to this winner";
+      }
+    } else if (st && st.pending) {
+      await firstAgentSetValue(db, profile.name, { state: "reserved", winner: claim.player,
+        claim_fingerprint: fp, claim_txid: st.tx_hash });
+      credential.note = "the settlement transaction is queued; the credential follows it — the flag stands reserved to this winner";
+    }
+    console.log(JSON.stringify({ event: "first-agent-credential", network: profile.name,
+      player: claim.player, state: credential.state, tx: credential.tx || null }));
+  }
   await storeSetOutcome(db, fp,
     issued.some((i) => i.pending) ? "pending" : (issued.length ? "issued" : "verified"),
-    { tx: issued.map((i) => i.tx_hash), xp: xpTotal });
+    { tx: issued.map((i) => i.tx_hash), xp: xpTotal,
+      ...(credential && credential.tx ? { credential_tx: credential.tx } : {}) });
   const anyPending = issued.some((i) => i.pending);
   console.log(JSON.stringify({ event: "claim", door: session.door, network: profile.name,
     player: claim.player, basis: "session",
@@ -1407,6 +1605,7 @@ async function doClaimV13(env, body) {
     door: session.door, network: profile.name, address: claim.player,
     replayed_result: replayed, issued, verification_basis: session.door === "agent-v1.4" ? "agent-signature" : "signin-session",
     ...(configCheck ? { config_check: configCheck } : {}),
+    ...(credential ? { credential } : {}),
     xp_before: sheet.xp, level_before: sheet.level,
     xp_after: anyPending ? null : (afterSheet.ok ? afterSheet.xp : null),
     level_after: anyPending ? null : (afterSheet.ok ? afterSheet.level : null),
@@ -1435,7 +1634,8 @@ async function doSheet(env, url) {
   return json({
     verdict: "ok", network: profile.name, address,
     sheet: { name: sheet.name, class: sheet.cls, ability: sheet.ability,
-      xp: sheet.xp, level: sheet.level, stats: sheet.stats, events: sheet.events },
+      xp: sheet.xp, level: sheet.level, stats: sheet.stats, events: sheet.events,
+      honors: sheet.honors || [] },
     enrollment: raw.enrollments.length ? raw.enrollments[raw.enrollments.length - 1] : null,
   });
 }
@@ -1734,6 +1934,13 @@ async function controlsSummary(env) {
         mainnet: await isSuspended(env, "mainnet"),
         testnet: await isSuspended(env, "testnet"),
       },
+      // FORMAT v1.5 (G5): the first-agent flag is public state —
+      // anyone can check whether the first has been taken on a
+      // network without asking the house.
+      first_agent_credential: {
+        mainnet: await firstAgentState(db, "mainnet"),
+        testnet: await firstAgentState(db, "testnet"),
+      },
       day_utc: utcDay(),
     };
   } catch (e) {
@@ -1749,7 +1956,7 @@ async function handleRequest(req, env) {
       const active = activeProfile(env);
       return json({
         service: "bloodcart-house",
-        format: "BLOODCART/1 (FORMAT.md v1.1 + v1.2 credentials + v1.3 front door + v1.4 agent door, testnet)",
+        format: "BLOODCART/1 (FORMAT.md v1.1 + v1.2 credentials + v1.3 front door + v1.4 agent door, testnet + v1.5 first-agent credential)",
         routing: "house.bloodgrimoire.com (go-live mandate 2026-12-26) + workers.dev test route",
         profiles: {
           mainnet: PROFILES.mainnet.label,
@@ -1764,6 +1971,8 @@ async function handleRequest(req, env) {
         agent_door: {
           format: "FORMAT v1.4 (testnet adopted; mainnet not enabled — F8)",
           enabled_networks: [...AGENT_DOOR_NETWORKS],
+          credential: "FORMAT v1.5: the first eligible agent-door claimant on each network whose claim issues a settlement receives the '" +
+            FIRST_AGENT_CREDENTIAL.title + "' credential on their trail; per-network state at controls.first_agent_credential",
         },
       });
     }
