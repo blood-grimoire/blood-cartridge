@@ -1339,8 +1339,9 @@ in meaning.
 
 ## G3. Issuance: this instance, narrowly
 
-The house issues the credential exactly once per network,
-under all of these conditions together:
+The house issues the credential to exactly one winner per
+network — at most one successful reservation, decided
+once — under all of these conditions together:
 
 - The claim arrives through the agent door (version 1.4),
   under an agent-door session.
@@ -1436,9 +1437,9 @@ stands.
 
 ## G5. The flag
 
-The exactly-once mechanism is a flag in the house's
-durable store (the D1 store of the BG-R08 controls), one
-row per network, named `first_agent_credential`.
+The mechanism is a flag in the house's durable store
+(the D1 store of the BG-R08 controls), one row per
+network, named `first_agent_credential`.
 Its states:
 
 - UNFIRED: no row stands for the network.
@@ -1464,6 +1465,20 @@ The store is the mechanism's home: if the store is
 unbound or failing, issuance already refuses fail-closed,
 so the credential can never fire outside the flag's
 discipline.
+
+**Claim clarification (2026-12-27, Astra GATE-0 Q9,
+adopted):** what the flag guarantees is at-most-one
+successful reservation and a single recorded winner, with
+the issuance recorded when it lands. Delivery of the
+credential entry is exactly-once when the issuing flow
+completes; a stranded RESERVED is an owed credential,
+completed by operations. Until a proven recovery
+procedure for stranded reservations exists, this format
+claims at-most-one reservation plus recorded issuance —
+not a universal exactly-once delivery guarantee. Unique
+authorization, unique execution, successful settlement,
+and eventual delivery are four separate properties and
+are never collapsed into one.
 
 ## G6. Network posture; what does not change
 
