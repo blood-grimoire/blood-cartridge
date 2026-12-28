@@ -75,6 +75,10 @@ D1_SCHEMA = [
          network TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL,
          updated_at TEXT NOT NULL, PRIMARY KEY (network, name))""",
     """CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS challenges (
+         network TEXT NOT NULL, address TEXT NOT NULL, nonce TEXT NOT NULL,
+         expires_at INTEGER NOT NULL, created_at TEXT NOT NULL,
+         PRIMARY KEY (network, address))""",
 ]
 
 def d1_query(aid, db_id, sql, params=None):

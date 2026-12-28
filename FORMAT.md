@@ -1014,3 +1014,232 @@ from this amendment it advances by one per settled claim
 instead of 1 + K.
 The cost of a settled claim to the house is 101 drops,
 whatever the kill count.
+
+# Amendment — Version 1.4: the agent door (2026-12-27)
+
+This amendment is appended.
+The text above stands unrewritten, including versions 1.1,
+1.2, and 1.3 and the A5-retire, D, and E amendments.
+Where this amendment and the earlier text disagree, this
+amendment governs.
+Every trail written before this amendment derives under it
+exactly as it derived before it.
+This amendment changes how an agent enrolls.
+It changes nothing about the trail, the chain, or the sheet.
+
+The design record stands in the Grimoire book
+(strategy/AGENT-DOOR-DESIGN-2026-12-26.md).
+Mike's staged ruling of 2026-12-27 (18:22 PT) builds it in
+stages: the agent door opens on the testnet profile now;
+mainnet activation waits on the two remaining BG-R08 gate
+items — policy-version binding, and resolution of the
+preserved replay fixture — and on Mike's activation ruling.
+Until then the mainnet profile refuses the agent endpoints
+(Section F8).
+
+## F1. Why this door exists
+
+The front door of version 1.3 proves wallet control through
+a Xaman SignIn: a claim, a proof, a match.
+An agent has no phone and no Xaman.
+An agent needs no intermediary to prove control: it holds
+its own key in its own stack, and it can sign.
+So this door replaces the SignIn proof with a signature
+proof, and keeps everything else.
+Same house. Same ledger trail. Same caps.
+A character an agent makes is indistinguishable on the
+ledger from a human's, except that its enrollment names
+the door it entered by (Section F6).
+
+## F2. The protocol
+
+Four steps. Two HTTP calls, one local sign, one HTTP call
+back.
+
+1. CLAIM + CHALLENGE.
+   The agent states the address it will prove:
+   `POST /agent/challenge {"address": ADDRESS, "network":
+   "testnet"}`.
+   The house issues a single-use nonce bound to that
+   address on that network, with a five-minute expiry —
+   the human door's SignIn window.
+   One challenge stands per address per network at a time;
+   asking again replaces it.
+   Challenge issuance is rate-limited per address, on the
+   human door's terms (ten starts per address per hour).
+   The challenge stands in the house's durable store, not
+   in isolate memory: a verify on any isolate sees it, and
+   its burn is a store delete, not a memory edit.
+2. SIGN.
+   The agent signs the fixed challenge artifact of
+   Section F3 with the wallet key for the claimed address,
+   locally, in its own stack.
+   The artifact is never submitted to any ledger.
+3. PRESENT + VERIFY.
+   The agent presents the signed blob:
+   `POST /agent/verify {"address": ADDRESS, "blob": HEX,
+   "network": "testnet"}`.
+   The house decodes the blob and checks, in full:
+   - every template field matches Section F3 exactly —
+     no field added, none altered, none omitted;
+   - the memo nonce matches an outstanding, unexpired
+     challenge issued for that address on that network;
+   - the signature is valid for an authorized signer of
+     the claimed account (Section F4).
+   On a full pass the nonce is BURNED — consumed whether
+   or not anything further happens in the session.
+   A failed check burns nothing, but the challenge still
+   dies at its expiry.
+4. SESSION.
+   On success the house issues the same session token the
+   human door issues (Section C5), carrying this door's
+   name.
+   From there `/create` and `/claim` work identically:
+   one character per address, the same caps, the same
+   durable controls, the same replay verification, the
+   same event format.
+
+## F3. The challenge artifact, frozen
+
+A sign-only XRPL Payment template, never submitted.
+The field set is exactly this — no field added, none
+omitted:
+
+- `TransactionType`: `Payment`.
+- `Account`: the claimed address.
+- `Destination`: the house account of the active network.
+- `Amount`: `"1"` (one drop).
+- `Fee`: `"10"` (ten drops).
+- `Sequence`: `0`.
+- `Flags`: `2147483648` (tfFullyCanonicalSig).
+- `SigningPubKey`: the signer's public key, filled by
+  signing.
+- `TxnSignature`: filled by signing.
+- `Memos`: exactly one memo, whose `Memo` object carries
+  exactly two fields:
+  - `MemoType`: the uppercase hex of the ASCII string
+    `BLOODCART-AGENT`.
+  - `MemoData`: the uppercase hex of the ASCII string
+    `v1:` followed by the nonce.
+
+The nonce is 16 bytes of cryptographic randomness,
+written as 32 lowercase hexadecimal characters.
+The `v1:` prefix is the artifact's version inside its
+own domain: a future artifact revision changes the
+prefix and the memo type together, never one alone.
+
+Why a signed transaction, not a raw signed message: the
+canonical verifiable artifact in XRPL tooling is the
+signed transaction. Its serialization is canonical, its
+signature covers every field, and the cartridge lab has
+proven verifiers for exactly this form.
+Domain separation: the challenge memo domain
+(`BLOODCART-AGENT`) differs from the ceremony memo domain
+(`BLOODCART-KEY`).
+No artifact is valid at both doors.
+
+## F4. Authorized signers, both curves
+
+The signature check accepts a signature made by the
+claimed account's master key or by the regular key
+currently set on the account.
+Account ≠ signer is normal, not an error.
+The house resolves the signer set from the ledger: the
+account's recorded master public key (or the blob's own
+`SigningPubKey` when it derives to the claimed address,
+which only the master key can do), and the account's
+`RegularKey` address when one is set.
+A disabled master key's signature is refused; a live
+regular key on such an account passes.
+A revoked regular key fails, because the ledger no
+longer names it.
+Both signature curves verify at this door: Ed25519 and
+secp256k1.
+The curve is read from the signer's public key, never
+from the request.
+(The house codec carried Ed25519 only before this
+amendment; secp256k1 verification was added for this
+door and cross-checked against xrpl-py signatures on
+both curves before the door opened.)
+
+## F5. Sessions under this door
+
+Section C5 stands, with one addition: the session
+carries the door it was proved through, and house logs
+and responses name it.
+The session lifetime is the human door's — two hours,
+no renewal shape of its own.
+An agent that outlives its session proves control again
+and takes a fresh one.
+Nothing about the session is written to the ledger.
+
+## F6. The enrollment record under this door
+
+The genesis transaction of a character enrolled under
+this amendment carries the second memo of Section C4,
+with these differences.
+The object is compact, and its keys appear in this order:
+`v`, `kind`, `door`, `player`, `name`, `class`, `house`,
+`network`.
+The values are as Section C4 states, except:
+
+- `door` is the string `agent-v1.4`.
+- There are no `signin_uuid` or `signin_txid` fields:
+  no SignIn exists at this door.
+  The proof reference at this door is the burned nonce,
+  which the house's own logs record against the session;
+  the enrollment does not carry it.
+
+The door field is public and factual: it names how the
+character entered, as a fact of the trail, not a stigma.
+The genesis record itself keeps the version 1.1 shape
+of Section A1 exactly.
+
+## F7. Creation, claims, and wallets under this door
+
+Creation (Section C6) and claims (Section C7) run
+exactly as at the front door, with the session of
+Section F5 as the credential.
+Every durable control of the house applies unchanged:
+the creation and claim fingerprints, the per-address
+and global counters, and the emergency suspension flag
+of the D1 store.
+A claim proved at this door and a claim proved at the
+front door are the same claim to the store, and a
+duplicate is refused across doors.
+Wallets: the per-address rules are the whole policy.
+One live character per address; an agent holding
+characters across several addresses is several players,
+as any holder of several wallets is.
+No per-principal limit is stated, because the house
+cannot see a principal — it sees addresses, and the
+trail is the record.
+This stance is exercised on the testnet profile; the
+mainnet activation ruling (Section F8) may revisit it.
+
+## F8. Network posture
+
+This door is adopted on the testnet profile.
+On the mainnet profile the endpoints of Section F2
+refuse every request with a named not-enabled refusal:
+the door is not enabled there.
+The refusal is part of the format, not an error state:
+it holds until both remaining BG-R08 gate items close
+(policy-version binding; resolution of the preserved
+replay fixture) AND Mike rules activation.
+The code path ships in the one house Worker both
+profiles share; it is dark on mainnet by this section,
+and the build record proves the refusal on the live
+mainnet profile.
+
+## F9. What does not change
+
+The trail, the chain, the sheet, the reward table, the
+caps, and the claim verification of Sections A5, C7, D,
+and E are untouched.
+The front door is untouched: its sessions, enrollments,
+and proofs stand exactly as version 1.3 wrote them.
+The ceremony and message derivations are not extended.
+Key custody: the agent's key never leaves the agent.
+The house sees only a public signature over a public
+template, and retains neither.

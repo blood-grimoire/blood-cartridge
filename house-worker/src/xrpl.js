@@ -424,6 +424,88 @@ export function sha256Sync(msg) {
   return out;
 }
 
+// ---------------- secp256k1 (verify only) ----------------
+// Added for the FORMAT v1.4 agent door: player accounts may be
+// secp256k1, and the door must verify their template signatures.
+// Verification only — the house never signs with secp256k1.
+// Pure BigInt, affine coordinates; a verify is a handful of point
+// multiplications against a cold path (one per door proof), so the
+// simple form is the right form. The signed hash is the XRPL
+// convention: SHA-512Half of the signing data. Signatures are DER.
+// Cross-checked against xrpl-py signatures before the door opened
+// (cartridge repo, house-worker/TEST-RECEIPTS.md).
+const SEC_P = (1n << 256n) - (1n << 32n) - 977n;
+const SEC_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+const SEC_G = [
+  0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798n,
+  0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8n,
+];
+const secMod = (a) => ((a % SEC_P) + SEC_P) % SEC_P;
+const secPow = (a, e) => {
+  let r = 1n, x = secMod(a);
+  while (e > 0n) { if (e & 1n) r = r * x % SEC_P; x = x * x % SEC_P; e >>= 1n; }
+  return r;
+};
+const secInv = (a) => secPow(a, SEC_P - 2n);
+const secNInv = (a) => { // inverse modulo the group order, via Fermat
+  let r = 1n, x = ((a % SEC_N) + SEC_N) % SEC_N, e = SEC_N - 2n;
+  while (e > 0n) { if (e & 1n) r = r * x % SEC_N; x = x * x % SEC_N; e >>= 1n; }
+  return r;
+};
+function secAdd(p1, p2) {
+  if (p1 === null) return p2;
+  if (p2 === null) return p1;
+  const [x1, y1] = p1, [x2, y2] = p2;
+  let m;
+  if (x1 === x2) {
+    if (secMod(y1 + y2) === 0n) return null; // point at infinity
+    m = secMod(3n * x1 * x1 * secInv(2n * y1));
+  } else {
+    m = secMod((y2 - y1) * secInv(x2 - x1));
+  }
+  const x3 = secMod(m * m - x1 - x2);
+  return [x3, secMod(m * (x1 - x3) - y1)];
+}
+function secMul(pt, k) {
+  let r = null, q = pt;
+  k = ((k % SEC_N) + SEC_N) % SEC_N;
+  while (k > 0n) { if (k & 1n) r = secAdd(r, q); q = secAdd(q, q); k >>= 1n; }
+  return r;
+}
+function secDecompress(pub) {
+  // 33-byte compressed key: 0x02 (even y) or 0x03 (odd y) || x.
+  if (pub.length !== 33 || (pub[0] !== 0x02 && pub[0] !== 0x03))
+    throw new Error("not a compressed secp256k1 public key");
+  const x = leToBig(pub.slice(1).reverse()); // bytes are big-endian here
+  const y2 = secMod(x * x * x + 7n);
+  let y = secPow(y2, (SEC_P + 1n) / 4n);
+  if (secMod(y * y - y2) !== 0n) throw new Error("public key not on curve");
+  if (Number(y & 1n) !== (pub[0] & 1)) y = SEC_P - y;
+  return [x, y];
+}
+function derDecodeInt(buf, off) {
+  if (buf[off] !== 0x02) throw new Error("DER: expected INTEGER");
+  const len = buf[off + 1];
+  let v = 0n;
+  for (let i = 0; i < len; i++) v = (v << 8n) | BigInt(buf[off + 2 + i]);
+  return [v, off + 2 + len];
+}
+export async function secp256k1Verify(sig, signingData, pub) {
+  try {
+    if (!sig.length || sig[0] !== 0x30) return false;
+    const [r, off1] = derDecodeInt(sig, 2);
+    const [s] = derDecodeInt(sig, off1);
+    if (r <= 0n || r >= SEC_N || s <= 0n || s >= SEC_N) return false;
+    const Q = secDecompress(pub);
+    const z = leToBig((await sha512Half(signingData)).reverse());
+    const w = secNInv(s);
+    const u1 = (z * w) % SEC_N, u2 = (r * w) % SEC_N;
+    const P = secAdd(secMul(SEC_G, u1), secMul(Q, u2));
+    if (P === null) return false;
+    return P[0] % SEC_N === r;
+  } catch { return false; }
+}
+
 // ---------------- JSON-RPC ----------------
 export async function rpc(url, method, params) {
   let lastErr;

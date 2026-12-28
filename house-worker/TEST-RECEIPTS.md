@@ -682,3 +682,84 @@ saved-claim-replay-2026-12-26.json with tests/fixtures/README.md.
 Digest-only, as held (the step logs themselves were never
 stored). The debug remains PARKED under Mike's 2026-12-26
 ruling; it was not run.
+
+## Agent door (FORMAT v1.4) — testnet proof, 2026-12-27
+
+Built under Mike's staged ruling of 2026-12-27 18:22 PT
+(agent-readable sOS + testnet agent play now; mainnet when
+the last two BG-R08 gate items close). Pre-deploy cross-check:
+xrpl-py signatures on BOTH curves verified under the house
+codec in Node (decode, template field set, signer derivation,
+ed25519Verify, and the new secp256k1Verify) before the Worker
+was deployed. Rollback saved first under post-F09 rules at
+house-worker/rollbacks/2026-12-27-pre-agent-door/ (live
+modules proven byte-identical to git HEAD 43e0a0a before the
+save). Deploy: deploy.py --network mainnet --write (the live
+NETWORK binding preserved; all prior bindings intact; root
+endpoint carries the agent_door block; suspension false/false;
+Terramike /sheet unchanged — 3168 XP, level 10, 57 events).
+
+Fresh agent wallets (seeds in the lab only, mode 600):
+
+- Ed25519: rpPiGJQB7p6etiNBiNXRc7BnS35VxGcE4k
+- secp256k1: rarvgBZDh6A8HFDYPFYf9kq7MLSAQSeR12
+- regular key (for the F4 leg): a third Ed25519 wallet
+- stranger (non-authorized signer): a fourth Ed25519 wallet
+
+1. **Ed25519 full loop.** Challenge → sign → verify: proven
+   (signer master, curve ed25519, exists false). Create:
+   **Vector, Knight, Bulwark** — genesis tx
+   24F4777EA3E5E6240C2ADE9795463D4540B747F8003376DEAD0529E27FC6DF00,
+   ledger 852309; roll STR 17 / DEX 6 / VIT 12 / INT 6 /
+   WIS 6 / LUK 8; verification_basis "agent-signature";
+   enrollment door "agent-v1.4" (read back on /sheet).
+   Play: tools/agent_play.mjs, seed 777001, policy as stated
+   in the script — 2,369 steps; result score 333, waves 2,
+   docked 8, reds 9, whales 0. Claim: issued — one settlement
+   entry, 36 XP, tx
+   12E50C682B9A0953C9C9E2D167EBF54F6EF1EC7BFC930F38A8DE15940CB69282,
+   ledger 852314; config_check via height [1]. Sheet after:
+   36 XP, level 1, 2 events. Independent Python re-derivation
+   from the public ledger (account_tx on the house, chain
+   walk + FORMAT derivation): chain VALID; XP, level, stats,
+   and events agree with /sheet on every field.
+2. **Duplicate claim.** The identical claim body resubmitted:
+   refused — "duplicate claim refused: this exact claim
+   already stands issued". Package B's dedupe holds at this
+   door unchanged.
+3. **secp256k1 full loop.** Verify: proven (signer master,
+   curve secp256k1). Create: **Parsec, Mage, Ember** —
+   genesis tx
+   09C10AFE801EA4B289A8A17FC264287B7D1AC0068DC00C4FFACE4802A3B01BF6,
+   ledger 852325; roll STR 6 / DEX 8 / VIT 7 / INT 15 /
+   WIS 11 / LUK 6. Harness claim (seed 555001): issued, one
+   settlement entry, 34 XP, tx
+   50004A244A278160DD5E6D9BB0233586841E7340E87A283A108A8419DB20B5CB,
+   ledger 852328. Sheet after: 34 XP, level 1, 2 events.
+4. **Regular key (F4).** SetRegularKey on the Ed25519 account
+   naming the third wallet (tx
+   5BDAB272237AA0007BA7823D937E3F53A9CFDC4585C83D94B2FD7446608CA08D,
+   tesSUCCESS). Challenge signed by the regular key: proven,
+   signer "regular". Regular key revoked (SetRegularKey to
+   ACCOUNT_ZERO, tx
+   1FDAB800C9839874470CEB1CA729C5E8D66F0AC0A16EA85FDBFCE777210CDE08):
+   the same key's next proof refused — "the blob's signer is
+   not an authorized signer for this account". The master
+   key's proof still passes afterwards.
+5. **Refusal battery.**
+   - Replayed nonce: a blob that proved once, presented
+     again — refused ("no outstanding challenge for this
+     address"); the burn is the store delete.
+   - Wrong template: Amount altered to "2" — refused
+     ("challenge artifact field mismatch: Amount").
+   - Non-authorized signer: the stranger wallet's key over
+     the secp256k1 account's artifact — refused ("the blob's
+     signer is not an authorized signer for this account").
+   - Mainnet profile: POST /agent/challenge and
+     POST /agent/verify with network "mainnet" — HTTP 403,
+     enabled: false, reason naming FORMAT F8 and the two
+     gate items. The door ships dark on mainnet, as specced.
+
+Zero mainnet issuance in this build: every proof above is
+testnet; the mainnet profile was touched only by the two
+refusal probes and read-only sheet checks.

@@ -120,6 +120,15 @@ const STORE_SCHEMA = [
      network TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL,
      updated_at TEXT NOT NULL, PRIMARY KEY (network, name))`,
   `CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  // FORMAT v1.4 agent door: outstanding challenges. One row per
+  // (network, address) — asking again replaces the row, which is
+  // what "one outstanding challenge per address" means in store
+  // terms. The nonce burn is a conditional DELETE: exactly one
+  // verify can consume a challenge, on any isolate.
+  `CREATE TABLE IF NOT EXISTS challenges (
+     network TEXT NOT NULL, address TEXT NOT NULL, nonce TEXT NOT NULL,
+     expires_at INTEGER NOT NULL, created_at TEXT NOT NULL,
+     PRIMARY KEY (network, address))`,
 ];
 let storeReadyPromise = null;
 async function ensureStore(env) {
@@ -851,9 +860,10 @@ async function hmacKey(env) {
   return crypto.subtle.importKey("raw", X.ascii(env.SESSION_SECRET),
     { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
 }
-async function issueSession(env, { address, network, signinUuid, signinTxid }) {
+async function issueSession(env, { address, network, signinUuid, signinTxid, door }) {
   const payload = {
     a: address, n: network, u: signinUuid, t: signinTxid || "",
+    d: door || "signin-v1.3",
     exp: Date.now() + SESSION_TTL_MS,
   };
   const body = b64urlEncode(X.ascii(JSON.stringify(payload)));
@@ -876,7 +886,8 @@ async function verifySession(env, token, network) {
   if (!payload.a || payload.exp < Date.now()) throw new Error("session has expired — prove the wallet again");
   if (network && payload.n !== network)
     throw new Error("session is for " + payload.n + ", not " + network);
-  return { address: payload.a, network: payload.n, signinUuid: payload.u, signinTxid: payload.t };
+  return { address: payload.a, network: payload.n, signinUuid: payload.u,
+    signinTxid: payload.t, door: payload.d || "signin-v1.3" };
 }
 
 const ADDRESS_RE = /^r[1-9A-HJ-NP-Za-km-z]{25,34}$/;
@@ -917,6 +928,161 @@ async function replay(claim) {
     greens_docked: Math.round(r[4]), reds_killed: Math.round(r[5]),
     whales_killed: Math.round(r[6]),
   };
+}
+
+// ---------------- FORMAT v1.4: the agent door ----------------
+// Amendment v1.4 (FORMAT.md sections F1-F9): a second door into the
+// same house, for agents. The SignIn proof is replaced by a
+// signature proof over a frozen challenge artifact; everything
+// downstream — sessions, creation, claims, the durable controls —
+// is the front door's, unchanged. Challenges stand in the D1
+// store (one row per network+address; asking again replaces the
+// row; the burn is a conditional delete, so exactly one verify
+// consumes a challenge on any isolate). The challenge-start rate
+// window is in-memory, on the human door's terms, and named as
+// such — it is an anti-spam window, not an issuance control.
+// Network posture (F8): adopted on testnet. The mainnet profile
+// refuses these endpoints with a named not-enabled refusal until
+// the remaining BG-R08 gate items close and Mike rules activation.
+const AGENT_MEMO_TYPE_HEX = X.bytesToHex(X.ascii("BLOODCART-AGENT"));
+const AGENT_CHALLENGE_TTL_MS = 5 * 60 * 1000; // the SignIn window
+const AGENT_DOOR_NETWORKS = new Set(["testnet"]);
+const agentChallengeStarts = new Map(); // address -> [epoch ms, ...]
+const agentDoorRefused = (profile) => json({
+  verdict: "refused", door: "agent-v1.4", network: profile.name, enabled: false,
+  reason: "the agent door is not enabled on " + profile.name +
+    " — FORMAT v1.4 F8: it opens there when the remaining BG-R08 gate items close (policy-version binding; replay-fixture resolution) and Mike rules activation",
+}, 403);
+
+async function doAgentChallenge(env, body) {
+  const profile = activeProfile(env, body.network);
+  if (!AGENT_DOOR_NETWORKS.has(profile.name)) return agentDoorRefused(profile);
+  const address = body.address;
+  if (!address || !ADDRESS_RE.test(address)) return refuse("a valid wallet address is required", {}, 400);
+  const now = Date.now();
+  const recent = (agentChallengeStarts.get(address) || []).filter((t) => now - t < 3600000);
+  if (recent.length >= SIGNIN_START_PER_ADDRESS_PER_HOUR)
+    return refuse("too many challenge starts for this address this hour");
+  const db = await ensureStore(env);
+  if (!db) return refuse("issuance store is not bound (HOUSE_STORE) — the agent door refuses, fail-closed", {}, 503);
+  recent.push(now); agentChallengeStarts.set(address, recent);
+  const nonce = X.bytesToHex(crypto.getRandomValues(new Uint8Array(16))).toLowerCase();
+  const expiresAt = now + AGENT_CHALLENGE_TTL_MS;
+  await db.prepare(
+    `INSERT INTO challenges (network, address, nonce, expires_at, created_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(network, address) DO UPDATE SET nonce = excluded.nonce,
+       expires_at = excluded.expires_at, created_at = excluded.created_at`)
+    .bind(profile.name, address, nonce, expiresAt, nowIso()).run();
+  const house = profileHouseAddress(env, profile);
+  console.log(JSON.stringify({ event: "agent-challenge", network: profile.name, player: address }));
+  return json({
+    verdict: "challenge", door: "agent-v1.4", network: profile.name, address,
+    nonce, expires_at: new Date(expiresAt).toISOString(), expires_in_min: 5,
+    artifact: {
+      TransactionType: "Payment", Account: address, Destination: house,
+      Amount: "1", Fee: "10", Sequence: 0, Flags: 2147483648,
+      MemoType: "BLOODCART-AGENT", MemoData: "v1:" + nonce,
+      note: "sign this template locally, exactly as frozen in FORMAT v1.4 F3; never submit it; present the signed blob to POST /agent/verify",
+    },
+  });
+}
+
+// Decode a presented blob and check it against the frozen artifact
+// (F3) and the account's authorized signer set (F4). Returns
+// { nonce, signerKind, curve }; throws Error with a refusal reason.
+async function verifyAgentBlob(env, profile, address, blobHex) {
+  let tx;
+  try { tx = X.decodeTx(X.hexToBytes(blobHex)); }
+  catch (e) { throw new Error("blob does not decode: " + e.message); }
+  const house = profileHouseAddress(env, profile);
+  const allowed = new Set(["TransactionType", "Flags", "Sequence", "Amount", "Fee",
+    "Account", "Destination", "Memos", "SigningPubKey", "TxnSignature"]);
+  for (const k of Object.keys(tx)) if (!allowed.has(k)) throw new Error("challenge artifact has unexpected field: " + k);
+  const want = {
+    TransactionType: 0, Flags: 2147483648, Sequence: 0, Amount: "1", Fee: "10",
+    Account: address, Destination: house,
+  };
+  for (const [k, v] of Object.entries(want))
+    if (tx[k] !== v) throw new Error("challenge artifact field mismatch: " + k);
+  if (!Array.isArray(tx.Memos) || tx.Memos.length !== 1) throw new Error("challenge artifact must carry exactly one memo");
+  const memo = tx.Memos[0].Memo || {};
+  if (Object.keys(memo).sort().join(",") !== "MemoData,MemoType")
+    throw new Error("challenge artifact memo must carry exactly MemoType and MemoData");
+  if (memo.MemoType !== AGENT_MEMO_TYPE_HEX) throw new Error("challenge artifact memo type mismatch");
+  let memoText = "";
+  try { memoText = new TextDecoder().decode(X.hexToBytes(memo.MemoData)); } catch (e) { /* falls to the format refusal */ }
+  const m = /^v1:([0-9a-f]{32})$/.exec(memoText);
+  if (!m) throw new Error("challenge artifact memo data is not v1:<nonce>");
+  const nonce = m[1];
+
+  const pubHex = tx.SigningPubKey || "";
+  if (!pubHex) throw new Error("challenge artifact carries no SigningPubKey");
+  const pub = X.hexToBytes(pubHex);
+  const signerAddress = await X.addressFromPub(pub);
+  const info = await X.rpc(profile.rpc, "account_info", {
+    account: address, strict: true, ledger_index: "current", queue: false,
+  });
+  if (info.error || !info.account_data) throw new Error("account not found on " + profile.name);
+  const ad = info.account_data;
+  let signerKind = null;
+  if (signerAddress === address) {
+    // A public key that derives to the claimed address IS the master
+    // key; when the ledger has recorded one it must be the same key.
+    if (ad.SigningPubKey && ad.SigningPubKey.toUpperCase() !== pubHex.toUpperCase())
+      throw new Error("the blob's signing key is not the account's recorded master key");
+    if ((ad.Flags & 0x00100000) !== 0) // lsfDisableMaster
+      throw new Error("the account's master key is disabled and the blob is master-signed");
+    signerKind = "master";
+  } else if (ad.RegularKey && signerAddress === ad.RegularKey) {
+    signerKind = "regular";
+  } else {
+    throw new Error("the blob's signer is not an authorized signer for this account");
+  }
+  const sigBytes = X.hexToBytes(tx.TxnSignature || "");
+  const signingData = X.signingDataFor(tx);
+  let ok = false, curve = null;
+  if (pub[0] === 0xed) { curve = "ed25519"; ok = await X.ed25519Verify(sigBytes, signingData, pub.slice(1)); }
+  else if (pub[0] === 0x02 || pub[0] === 0x03) { curve = "secp256k1"; ok = await X.secp256k1Verify(sigBytes, signingData, pub); }
+  else throw new Error("unsupported signer key type");
+  if (!ok) throw new Error("challenge signature does not verify");
+  return { nonce, signerKind, curve };
+}
+
+async function doAgentVerify(env, body) {
+  const profile = activeProfile(env, body.network);
+  if (!AGENT_DOOR_NETWORKS.has(profile.name)) return agentDoorRefused(profile);
+  const address = body.address;
+  const blob = body.blob || body.template_blob;
+  if (!address || !ADDRESS_RE.test(address)) return refuse("a valid wallet address is required", {}, 400);
+  if (!blob || typeof blob !== "string" || !/^[0-9a-fA-F]+$/.test(blob))
+    return refuse("a signed challenge blob (hex) is required", {}, 400);
+  let proof;
+  try { proof = await verifyAgentBlob(env, profile, address, blob); }
+  catch (e) { return refuse(e.message); }
+  const db = await ensureStore(env);
+  if (!db) return refuse("issuance store is not bound (HOUSE_STORE) — the agent door refuses, fail-closed", {}, 503);
+  const row = await db.prepare("SELECT nonce, expires_at FROM challenges WHERE network = ? AND address = ?")
+    .bind(profile.name, address).first();
+  if (!row) return refuse("no outstanding challenge for this address — ask for one first");
+  if (row.nonce !== proof.nonce) return refuse("the blob's nonce does not match the outstanding challenge");
+  if (row.expires_at < Date.now()) {
+    await db.prepare("DELETE FROM challenges WHERE network = ? AND address = ?").bind(profile.name, address).run();
+    return refuse("the challenge has expired — ask for a fresh one");
+  }
+  // The burn: a conditional delete. Exactly one verify consumes a
+  // challenge, on any isolate; a replayed blob dies here.
+  const del = await db.prepare("DELETE FROM challenges WHERE network = ? AND address = ? AND nonce = ?")
+    .bind(profile.name, address, proof.nonce).run();
+  if (!(del.meta && del.meta.changes === 1))
+    return refuse("the challenge was already consumed");
+  const trail = await fetchHouseTrail(profile, env, address);
+  const session = await issueSession(env, {
+    address, network: profile.name, signinUuid: "agent-v1.4", signinTxid: "", door: "agent-v1.4",
+  });
+  console.log(JSON.stringify({ event: "agent-proven", network: profile.name, player: address,
+    signer: proof.signerKind, curve: proof.curve }));
+  return json({ verdict: "proven", door: "agent-v1.4", network: profile.name, address, session,
+    signer: proof.signerKind, curve: proof.curve, exists: trail.memoCount > 0 });
 }
 
 // ---------------- v1.3 front-door routes ----------------
@@ -1007,12 +1173,16 @@ async function doCreateV13(env, body) {
     prev: ZERO_PREV,
   };
   const house = profileHouseAddress(env, profile);
-  const enrollment = {
-    v: 1, kind: "bloodcart-enrollment", door: "signin-v1.3",
-    player: address, name, class: cls,
-    signin_uuid: session.signinUuid, signin_txid: session.signinTxid,
-    house, network: profile.name,
-  };
+  // The enrollment names the door the session was proved through
+  // (FORMAT C4 for the front door; F6 for the agent door — the
+  // agent enrollment carries no signin fields, in F6's key order).
+  const enrollment = session.door === "agent-v1.4"
+    ? { v: 1, kind: "bloodcart-enrollment", door: "agent-v1.4",
+        player: address, name, class: cls, house, network: profile.name }
+    : { v: 1, kind: "bloodcart-enrollment", door: "signin-v1.3",
+        player: address, name, class: cls,
+        signin_uuid: session.signinUuid, signin_txid: session.signinTxid,
+        house, network: profile.name };
   const enrollMemo = { Memo: {
     MemoType: ENROLL_MEMO_TYPE_HEX,
     MemoData: X.bytesToHex(X.ascii(JSON.stringify(enrollment))),
@@ -1059,22 +1229,22 @@ async function doCreateV13(env, body) {
     // The submission stands on the ledger's queue. It is counted
     // against the caps now, so nothing can race it while its fate
     // is open, and the verdict is pending — never a refusal.
-    console.log(JSON.stringify({ event: "create-pending", door: "signin-v1.3", network: profile.name,
-      player: address, basis: "signin-session", tx_hash: landed.tx_hash }));
+    console.log(JSON.stringify({ event: "create-pending", door: session.door, network: profile.name,
+      player: address, basis: "session", tx_hash: landed.tx_hash }));
     return json({
-      verdict: "pending", door: "signin-v1.3", network: profile.name,
+      verdict: "pending", door: session.door, network: profile.name,
       tx_hash: landed.tx_hash, address, name, class: cls, ability: CLASS_ABILITY[cls], stats,
-      verification_basis: "signin-session",
+      verification_basis: session.door === "agent-v1.4" ? "agent-signature" : "signin-session",
       note: "the genesis transaction is queued on the ledger; it has not been refused and must not be submitted again — the sheet appears when it validates",
     });
   }
-  console.log(JSON.stringify({ event: "create", door: "signin-v1.3", network: profile.name,
-    player: address, basis: "signin-session", tx_hash: landed.tx_hash }));
+  console.log(JSON.stringify({ event: "create", door: session.door, network: profile.name,
+    player: address, basis: "session", tx_hash: landed.tx_hash }));
   return json({
-    verdict: "created", door: "signin-v1.3", network: profile.name,
+    verdict: "created", door: session.door, network: profile.name,
     tx_hash: landed.tx_hash, ledger_index: landed.ledger_index,
     address, name, class: cls, ability: CLASS_ABILITY[cls], stats,
-    verification_basis: "signin-session",
+    verification_basis: session.door === "agent-v1.4" ? "agent-signature" : "signin-session",
   });
 }
 
@@ -1114,7 +1284,7 @@ async function doClaimV13(env, body) {
     if (!res.ok) {
       const k = firstConfigMismatch(sheet.config, claim.config) || "config";
       await logRefusal(env, {
-        door: "signin-v1.3", stage: "config", network: profile.name, player: claim.player,
+        door: session.door, stage: "config", network: profile.name, player: claim.player,
         reason: "config mismatch on " + k,
         claimed_config: claim.config, claimed_height: claim.height,
         derived_config: sheet.config, derived_at_height: res.derivedAtHeight || null,
@@ -1131,7 +1301,7 @@ async function doClaimV13(env, body) {
   try { replayed = await replay({ seed: claim.seed, config: replayConfig, steps: claim.steps }); }
   catch (e) {
     await logRefusal(env, {
-      door: "signin-v1.3", stage: "replay", network: profile.name, player: claim.player,
+      door: session.door, stage: "replay", network: profile.name, player: claim.player,
       reason: "replay failed to run", error: String(e && e.message || e).slice(0, 300),
       claimed_config: claim.config || null, claimed_height: claim.height,
       derived_config: sheet.config,
@@ -1145,7 +1315,7 @@ async function doClaimV13(env, body) {
     claimedResult[k] = parseInt(claim.result[k], 10);
   if (JSON.stringify(replayed) !== JSON.stringify(claimedResult)) {
     await logRefusal(env, {
-      door: "signin-v1.3", stage: "replay", network: profile.name, player: claim.player,
+      door: session.door, stage: "replay", network: profile.name, player: claim.player,
       reason: "replay mismatch",
       claimed_config: claim.config || null, claimed_height: claim.height,
       derived_config: sheet.config,
@@ -1225,8 +1395,8 @@ async function doClaimV13(env, body) {
     issued.some((i) => i.pending) ? "pending" : (issued.length ? "issued" : "verified"),
     { tx: issued.map((i) => i.tx_hash), xp: xpTotal });
   const anyPending = issued.some((i) => i.pending);
-  console.log(JSON.stringify({ event: "claim", door: "signin-v1.3", network: profile.name,
-    player: claim.player, basis: "signin-session",
+  console.log(JSON.stringify({ event: "claim", door: session.door, network: profile.name,
+    player: claim.player, basis: "session",
     verdict: anyPending ? "pending" : (issued.length ? "issued" : "verified-no-rewards"),
     issued: issued.map((i) => i.tx_hash) }));
   const afterRaw = await fetchHouseTrail(profile, env, claim.player);
@@ -1234,8 +1404,8 @@ async function doClaimV13(env, body) {
   const afterSheet = after ? await deriveSheet(after.records, after.plains) : { ok: false };
   return json({
     verdict: anyPending ? "pending" : (issued.length ? "issued" : "verified-no-rewards"),
-    door: "signin-v1.3", network: profile.name, address: claim.player,
-    replayed_result: replayed, issued, verification_basis: "signin-session",
+    door: session.door, network: profile.name, address: claim.player,
+    replayed_result: replayed, issued, verification_basis: session.door === "agent-v1.4" ? "agent-signature" : "signin-session",
     ...(configCheck ? { config_check: configCheck } : {}),
     xp_before: sheet.xp, level_before: sheet.level,
     xp_after: anyPending ? null : (afterSheet.ok ? afterSheet.xp : null),
@@ -1579,7 +1749,7 @@ async function handleRequest(req, env) {
       const active = activeProfile(env);
       return json({
         service: "bloodcart-house",
-        format: "BLOODCART/1 (FORMAT.md v1.1 + v1.2 credentials + v1.3 front door)",
+        format: "BLOODCART/1 (FORMAT.md v1.1 + v1.2 credentials + v1.3 front door + v1.4 agent door, testnet)",
         routing: "house.bloodgrimoire.com (go-live mandate 2026-12-26) + workers.dev test route",
         profiles: {
           mainnet: PROFILES.mainnet.label,
@@ -1589,7 +1759,12 @@ async function handleRequest(req, env) {
         caps: CAPS,
         controls: await controlsSummary(env),
         endpoints: ["POST /create", "POST /claim", "GET /checks/mainnet",
-          "POST /signin/start", "GET /signin/status", "GET /sheet"],
+          "POST /signin/start", "GET /signin/status", "GET /sheet",
+          "POST /agent/challenge", "POST /agent/verify"],
+        agent_door: {
+          format: "FORMAT v1.4 (testnet adopted; mainnet not enabled — F8)",
+          enabled_networks: [...AGENT_DOOR_NETWORKS],
+        },
       });
     }
     if (req.method === "GET" && url.pathname === "/checks/mainnet")
@@ -1600,6 +1775,10 @@ async function handleRequest(req, env) {
       return await doSigninStatus(env, url);
     if (req.method === "GET" && url.pathname === "/sheet")
       return await doSheet(env, url);
+    if (req.method === "POST" && url.pathname === "/agent/challenge")
+      return await doAgentChallenge(env, await req.json());
+    if (req.method === "POST" && url.pathname === "/agent/verify")
+      return await doAgentVerify(env, await req.json());
     if (req.method === "POST" && (url.pathname === "/create" || url.pathname === "/claim")) {
       const body = await req.json();
       const profile = activeProfile(env, body.network);
