@@ -1,0 +1,155 @@
+{
+ "fixture": "saved-claim-replay-refusals",
+ "extracted": "2026-12-27",
+ "source": "KV namespace bloodcart-refusals (binding REFUSAL_LOG), index:mainnet, read with house-worker/read_refusals.py --network mainnet --limit 200",
+ "note": "The refusal records exactly as the log holds them: digest-only. The steps payloads themselves were never stored \u2014 each record carries the step count and the SHA-256 of the steps JSON. See README.md in this directory.",
+ "records": [
+  {
+   "ts": "2026-12-26T22:30:17.742Z",
+   "door": "signin-v1.3",
+   "stage": "replay",
+   "network": "mainnet",
+   "player": "rfYZ17wwhA4Be23fw8zthVmQQnrcdDRi52",
+   "reason": "replay mismatch",
+   "claimed_config": {
+    "class": "Mage",
+    "ability": "Ember",
+    "level": 7,
+    "STR": 95,
+    "DEX": 15,
+    "VIT": 57,
+    "INT": 30,
+    "WIS": 26,
+    "LUK": 8
+   },
+   "claimed_height": 47,
+   "derived_config": {
+    "class": "Mage",
+    "ability": "Ember",
+    "level": 7,
+    "STR": 95,
+    "DEX": 15,
+    "VIT": 57,
+    "INT": 30,
+    "WIS": 26,
+    "LUK": 8
+   },
+   "claimed_result": {
+    "score": 984,
+    "waves_cleared": 4,
+    "greens_docked": 13,
+    "reds_killed": 27,
+    "whales_killed": 1
+   },
+   "replayed_result": {
+    "score": 101,
+    "waves_cleared": 2,
+    "greens_docked": 3,
+    "reds_killed": 5,
+    "whales_killed": 0
+   },
+   "steps": {
+    "count": 5669,
+    "sha256": "a03a841d75fe7871dc38ba6dc4f001a544e661a79492fe9aa5fa6ddb373060b3"
+   }
+  },
+  {
+   "ts": "2026-12-26T22:30:40.180Z",
+   "door": "signin-v1.3",
+   "stage": "replay",
+   "network": "mainnet",
+   "player": "rfYZ17wwhA4Be23fw8zthVmQQnrcdDRi52",
+   "reason": "replay mismatch",
+   "claimed_config": {
+    "class": "Mage",
+    "ability": "Ember",
+    "level": 7,
+    "STR": 95,
+    "DEX": 15,
+    "VIT": 57,
+    "INT": 30,
+    "WIS": 26,
+    "LUK": 8
+   },
+   "claimed_height": 47,
+   "derived_config": {
+    "class": "Mage",
+    "ability": "Ember",
+    "level": 7,
+    "STR": 95,
+    "DEX": 15,
+    "VIT": 57,
+    "INT": 30,
+    "WIS": 26,
+    "LUK": 8
+   },
+   "claimed_result": {
+    "score": 984,
+    "waves_cleared": 4,
+    "greens_docked": 13,
+    "reds_killed": 27,
+    "whales_killed": 1
+   },
+   "replayed_result": {
+    "score": 101,
+    "waves_cleared": 2,
+    "greens_docked": 3,
+    "reds_killed": 5,
+    "whales_killed": 0
+   },
+   "steps": {
+    "count": 5669,
+    "sha256": "a03a841d75fe7871dc38ba6dc4f001a544e661a79492fe9aa5fa6ddb373060b3"
+   }
+  },
+  {
+   "ts": "2026-12-26T22:38:47.622Z",
+   "door": "signin-v1.3",
+   "stage": "replay",
+   "network": "mainnet",
+   "player": "rfYZ17wwhA4Be23fw8zthVmQQnrcdDRi52",
+   "reason": "replay mismatch",
+   "claimed_config": {
+    "class": "Mage",
+    "ability": "Ember",
+    "level": 7,
+    "STR": 93,
+    "DEX": 15,
+    "VIT": 56,
+    "INT": 30,
+    "WIS": 26,
+    "LUK": 8
+   },
+   "claimed_height": 54,
+   "derived_config": {
+    "class": "Mage",
+    "ability": "Ember",
+    "level": 8,
+    "STR": 107,
+    "DEX": 16,
+    "VIT": 64,
+    "INT": 32,
+    "WIS": 28,
+    "LUK": 8
+   },
+   "claimed_result": {
+    "score": 6970,
+    "waves_cleared": 10,
+    "greens_docked": 40,
+    "reds_killed": 109,
+    "whales_killed": 21
+   },
+   "replayed_result": {
+    "score": 92,
+    "waves_cleared": 1,
+    "greens_docked": 1,
+    "reds_killed": 4,
+    "whales_killed": 0
+   },
+   "steps": {
+    "count": 13813,
+    "sha256": "9089d4ce1a3568d6fe695ccb5ecff1c64fbe1947d2279f7087e8f0933e7e145a"
+   }
+  }
+ ]
+}

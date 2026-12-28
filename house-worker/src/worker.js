@@ -20,8 +20,14 @@
 // go-live flip). A profile can only issue when its house seed secret
 // is configured (HOUSE_SEED_TESTNET / HOUSE_SEED_MAINNET).
 //
-// BETA SHAPE, stated plainly: the house seed lives in a Worker secret
-// and cap state is in-memory per isolate (resets on restart). The
+// SHAPE, stated plainly: the house seed lives in a Worker secret.
+// Issuance controls are DURABLE (Milestone 1 package B, 2026-12-27 —
+// the BG-R08 fix-now five): claim/create fingerprints, the daily
+// counters, and the emergency suspension flag live in a D1 store
+// (binding HOUSE_STORE) and survive isolate restarts and redeploys.
+// Issuance FAILS CLOSED when the store is unbound or errors — there
+// is no in-memory fallback. What remains in-memory is only the
+// sign-in-start anti-spam window (not an issuance control). The
 // Bloodlock judge is the production shape for anything of value.
 //
 // SIGNATURE HANDLING (both credential shapes): the player's signature
@@ -49,36 +55,191 @@ const PROFILES = {
     // lives only in the Worker secret HOUSE_SEED_MAINNET. Funding is
     // external (Mike's own wallet); this code never funds it.
     houseAddress: "r4M9sHutau1nnSVcHAPp46paPLhZ3Usknx",
+    previousHouseAddresses: [],
     seedEnv: "HOUSE_SEED_MAINNET",
     feeDrops: "100",
   },
   testnet: {
     label: "testnet = rehearsal (all issuance tests ran here)",
     rpc: "https://s.altnet.rippletest.net:51234",
-    houseAddress: "rP9DsEu5A68q9NDNvazjpjiNVv7PYUJzqB",
+    // Rotated 2026-12-27 (the ROTATION.md rehearsal): the first
+    // testnet house stands in previousHouseAddresses; its trails
+    // stay readable, issuance signs only from the new address.
+    houseAddress: "rJYNTD9rKXXVEkSDYgJCjz4FSfGugESgT5",
+    previousHouseAddresses: ["rP9DsEu5A68q9NDNvazjpjiNVv7PYUJzqB"],
     seedEnv: "HOUSE_SEED_TESTNET",
     feeDrops: "100",
   },
 };
 
-// ---------------- caps (release-candidate numbers) ----------------
-// In-memory, per isolate, keyed by UTC day. Beta shape: caps reset if
-// the isolate restarts; they are a release-candidate guardrail, not
-// the production (Bloodlock judge) enforcement shape.
+// ---------------- caps (policy values — unchanged) ----------------
+// The VALUES are policy and are not altered by the controls build:
+// 1 creation per address per day, 10 verified claims per address per
+// day, 200 issued entries per day globally. What changed (Milestone
+// 1 package B) is where the counts live: the durable store below.
 const CAPS = {
   createPerAddressPerDay: 1, // FORMAT house rule for creation
   claimPerAddressPerDay: 10, // verified claims per address per day
   globalIssuancePerDay: 200, // total entries issued (genesis + rewards)
 };
-const capState = { day: "", creates: new Map(), claims: new Map(), issued: 0 };
-function rollDay() {
-  const day = new Date().toISOString().slice(0, 10);
-  if (capState.day !== day) {
-    capState.day = day;
-    capState.creates.clear();
-    capState.claims.clear();
-    capState.issued = 0;
+
+// ---------------- durable issuance store (BG-R08 fix-now five) ----
+// D1 (binding HOUSE_STORE, database bloodcart-house-store) was
+// chosen over KV for three reasons, stated for the record:
+//   1. Dedupe needs a uniqueness constraint the STORE enforces —
+//      the claims table's fingerprint PRIMARY KEY. KV has no
+//      conditional write; two isolates can both read "absent" and
+//      both issue. D1 is single-primary and strongly consistent.
+//   2. Cap enforcement needs check-and-increment as ONE statement:
+//      the conditional upsert below applies the increment only
+//      while the cap holds, atomically, per statement.
+//   3. The suspension flag needs one authoritative read per
+//      issuance call; D1 gives that, KV is eventually consistent.
+// Residual, stated honestly: the gate is a SEQUENCE of atomic
+// statements (reserve, then counter bumps), not one transaction
+// spanning the ledger submission — a crash mid-gate can leave a
+// claim reserved-but-unissued, which fails toward NOT paying (a
+// duplicate refusal) rather than paying twice; releasing such a
+// reservation is a manual ops act on the store. The ledger trail
+// remains the ultimate backstop: every entry the house writes is a
+// house-signed payment any reader can count, and
+// read_accounting.py reconciles the store against it.
+// FAIL-CLOSED: no binding, or a store error during the gate, refuses
+// issuance. There is deliberately no in-memory fallback.
+const STORE_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS claims (
+     fingerprint TEXT PRIMARY KEY,
+     network TEXT NOT NULL, kind TEXT NOT NULL, address TEXT NOT NULL,
+     day TEXT NOT NULL, status TEXT NOT NULL, detail TEXT,
+     created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS counters (
+     network TEXT NOT NULL, day TEXT NOT NULL, scope TEXT NOT NULL,
+     address TEXT NOT NULL, n INTEGER NOT NULL,
+     PRIMARY KEY (network, day, scope, address))`,
+  `CREATE TABLE IF NOT EXISTS flags (
+     network TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL,
+     updated_at TEXT NOT NULL, PRIMARY KEY (network, name))`,
+  `CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+];
+let storeReadyPromise = null;
+async function ensureStore(env) {
+  if (!env.HOUSE_STORE) return null;
+  if (!storeReadyPromise) {
+    const db = env.HOUSE_STORE;
+    storeReadyPromise = (async () => {
+      for (const sql of STORE_SCHEMA) await db.prepare(sql).run();
+      await db.prepare(
+        "INSERT INTO meta (key, value) VALUES ('store_epoch', ?) ON CONFLICT(key) DO NOTHING")
+        .bind(new Date().toISOString()).run();
+      return db;
+    })();
+    // A failed ensure must not wedge the isolate on a rejected
+    // promise: clear it so the next call retries (and refuses again
+    // if the store is still broken — fail-closed either way).
+    storeReadyPromise.catch(() => { storeReadyPromise = null; });
   }
+  return storeReadyPromise;
+}
+const utcDay = () => new Date().toISOString().slice(0, 10); // day boundary: UTC
+const nowIso = () => new Date().toISOString();
+
+async function isSuspended(env, network) {
+  const db = await ensureStore(env);
+  if (!db) return false; // read paths stay up; issuance gates on the store separately
+  const row = await db.prepare(
+    "SELECT value FROM flags WHERE network = ? AND name = 'issuance_suspended'")
+    .bind(network).first();
+  return !!row && row.value === "1";
+}
+
+// The gate, part 1: reserve the fingerprint. Returns { db } when the
+// caller now owns the reservation, or { duplicate: status } when an
+// identical submission already stands in a non-released state.
+async function storeReserve(env, network, fingerprint, kind, address) {
+  const db = await ensureStore(env);
+  if (!db) throw new Error("issuance store is not bound (HOUSE_STORE) — issuance refuses, fail-closed");
+  const ins = await db.prepare(
+    `INSERT INTO claims (fingerprint, network, kind, address, day, status, detail, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'reserved', NULL, ?, ?) ON CONFLICT(fingerprint) DO NOTHING`)
+    .bind(fingerprint, network, kind, address, utcDay(), nowIso(), nowIso()).run();
+  if (ins.meta && ins.meta.changes === 1) return { db };
+  const row = await db.prepare("SELECT status FROM claims WHERE fingerprint = ?")
+    .bind(fingerprint).first();
+  if (row && row.status === "released") {
+    // A reservation whose issuance provably never happened (a final,
+    // pre-submission failure) may be taken again — by exactly one
+    // retrier, guarded by the status in the WHERE clause.
+    const up = await db.prepare(
+      "UPDATE claims SET status = 'reserved', day = ?, updated_at = ? WHERE fingerprint = ? AND status = 'released'")
+      .bind(utcDay(), nowIso(), fingerprint).run();
+    if (up.meta && up.meta.changes === 1) return { db };
+    const again = await db.prepare("SELECT status FROM claims WHERE fingerprint = ?")
+      .bind(fingerprint).first();
+    return { duplicate: again ? again.status : "reserved" };
+  }
+  return { duplicate: row ? row.status : "reserved" };
+}
+
+// The gate, part 2: atomic check-and-increment of one counter. The
+// increment applies only while the resulting count stays within the
+// cap — a single statement, so no isolate race can split the check
+// from the increment. Returns true when the bump landed.
+async function storeBump(db, network, scope, address, k, cap) {
+  const res = await db.prepare(
+    `INSERT INTO counters (network, day, scope, address, n) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (network, day, scope, address)
+     DO UPDATE SET n = n + ? WHERE n + ? <= ?`)
+    .bind(network, utcDay(), scope, address, k, k, k, cap).run();
+  return !!(res.meta && res.meta.changes === 1);
+}
+// Compensation for a bump whose issuance did not proceed.
+async function storeDrop(db, network, scope, address, k) {
+  try {
+    await db.prepare(
+      "UPDATE counters SET n = n - ? WHERE network = ? AND day = ? AND scope = ? AND address = ? AND n >= ?")
+      .bind(k, network, utcDay(), scope, address, k).run();
+  } catch (e) { /* best-effort; reconciliation against the trail is the backstop */ }
+}
+async function storeSetOutcome(db, fingerprint, status, detail) {
+  try {
+    await db.prepare("UPDATE claims SET status = ?, detail = ?, updated_at = ? WHERE fingerprint = ?")
+      .bind(status, detail ? JSON.stringify(detail) : null, nowIso(), fingerprint).run();
+  } catch (e) { /* the ledger trail, not this row, is the record of what issued */ }
+}
+// Release a reservation and compensate its counter bumps. Used ONLY
+// where issuance provably never happened (final pre-submission
+// failure, or a later gate step refusing before any submission).
+// bumps entries: { network, scope, address, k }.
+async function storeRelease(db, fingerprint, bumps, reason) {
+  for (const b of bumps) await storeDrop(db, b.network, b.scope, b.address, b.k);
+  await storeSetOutcome(db, fingerprint, "released", { reason });
+}
+
+// An issuance error is FINAL — nothing was submitted, or the
+// submitted transaction's fate is known and nothing was written —
+// when it carries one of these shapes. Anything else (an RPC error
+// mid-watch, a timeout) leaves the outcome UNKNOWN: the reservation
+// stands, the counters stand, and a resubmission is refused as a
+// duplicate. The house never trades a possible double-pay for a
+// cleaner retry.
+function isFinalIssuanceFailure(e) {
+  const m = String(e && e.message || e);
+  return m.startsWith("submit failed:") ||
+    m.includes("tx validated with") ||
+    m.includes("tx expired unvalidated") ||
+    m.includes("house account is not funded/activated") ||
+    m.includes("house seed does not match") ||
+    m.includes("house account not configured");
+}
+
+// Claim identity: the fingerprint binds the network, the player, the
+// run (seed + steps digest) and the claimed terms (config + claimed
+// result). Credentials and sessions are NOT part of it — the same
+// claim re-proved is the same claim. Steps enter by their SHA-256
+// (the refusal log's digest discipline), never in full.
+async function claimFingerprint(network, kind, address, parts) {
+  const bytes = X.ascii(JSON.stringify({ network, kind, address, ...parts }));
+  return X.bytesToHex(await X.sha256(bytes)).toLowerCase();
 }
 
 // ---------------- format tables (FORMAT.md A2) ----------------
@@ -145,6 +306,16 @@ function activeProfile(env, requested) {
 function profileHouseAddress(env, profile) {
   if (profile.name === "mainnet" && env.MAINNET_HOUSE_ADDRESS) return env.MAINNET_HOUSE_ADDRESS;
   return profile.houseAddress;
+}
+// Every address whose issuances belong to this profile's trail: the
+// current house first, then any PREVIOUS house addresses (the key
+// rotation procedure, house-worker/ROTATION.md, moves a rotated-away
+// address here so pre-rotation trails stay readable). Issuance only
+// ever signs from the current address.
+function profileHouseAddresses(env, profile) {
+  const cur = profileHouseAddress(env, profile);
+  const prev = profile.previousHouseAddresses || [];
+  return [cur, ...prev.filter((a) => a && a !== cur)];
 }
 
 // ---------------- credential verification ----------------
@@ -319,8 +490,7 @@ async function fetchTrailAny(profile, address) {
 // small no matter how busy the player's own wallet is. (Player-side
 // scans of a busy wallet page for minutes; the match path learned
 // this on Mike's own wallet during the door rehearsal.)
-async function fetchHouseTrail(profile, env, address) {
-  const house = profileHouseAddress(env, profile);
+async function fetchHouseTrailFrom(profile, house, address) {
   const entries = [], enrollments = [];
   let marker = null;
   do {
@@ -344,10 +514,32 @@ async function fetchHouseTrail(profile, env, address) {
     try { return JSON.parse(new TextDecoder().decode(X.hexToBytes(hex))); }
     catch (e) { return null; }
   };
+  // Entries/enrollments stay [ledger_index, payload] pairs here; the
+  // merge in fetchHouseTrail needs the index to order across houses.
   return {
     memoCount: entries.length,
-    entries: entries.map(([, h]) => X.hexToBytes(h)),
-    enrollments: enrollments.map(([, h]) => decode(h)).filter(Boolean),
+    entries: entries.map(([i, h]) => [i, X.hexToBytes(h)]),
+    enrollments: enrollments.map(([i, h]) => [i, decode(h)]).filter(([, d]) => Boolean(d)),
+  };
+}
+
+// The house-side trail for an address, merged across the current
+// house account and any previous house accounts (rotation), in
+// ledger order.
+async function fetchHouseTrail(profile, env, address) {
+  const houses = profileHouseAddresses(env, profile);
+  const entries = [], enrollments = [];
+  for (const house of houses) {
+    const part = await fetchHouseTrailFrom(profile, house, address);
+    entries.push(...part.entries);
+    enrollments.push(...part.enrollments);
+  }
+  entries.sort((a, b) => a[0] - b[0]);
+  enrollments.sort((a, b) => a[0] - b[0]);
+  return {
+    memoCount: entries.length,
+    entries: entries.map(([, b]) => b),
+    enrollments: enrollments.map(([, d]) => d),
   };
 }
 
@@ -795,11 +987,6 @@ async function doCreateV13(env, body) {
   if (!(cls in CLASS_BAND)) return refuse("unknown class: " + cls);
   if (!(typeof name === "string" && name.length >= 1 && name.length <= 32 && /^[\x20-\x7e]+$/.test(name)))
     return refuse("name out of bounds (1-32 printable ASCII)");
-  rollDay();
-  if ((capState.creates.get(address) || 0) >= CAPS.createPerAddressPerDay)
-    return refuse("creation cap reached: 1 character per address per day");
-  if (capState.issued >= CAPS.globalIssuancePerDay)
-    return refuse("global daily issuance cap reached (" + CAPS.globalIssuancePerDay + "/day)");
   // One live character per address, under ANY format version (C6):
   // an address carrying any BLOODCART/1 trail is refused a second.
   const existing = await fetchHouseTrail(profile, env, address);
@@ -833,9 +1020,41 @@ async function doCreateV13(env, body) {
   let kp;
   try { kp = await houseKeypair(env, profile); }
   catch (e) { return refuse(e.message); }
-  const landed = await issueEntryPlain(profile, kp, address, record, [enrollMemo]);
-  capState.creates.set(address, (capState.creates.get(address) || 0) + 1);
-  capState.issued += 1;
+  // Durable gate (BG-R08 fix-now): reserve this address's creation
+  // fingerprint, then atomically bump the creation and global
+  // counters — all before anything is submitted. A second creation
+  // submission for the address is a duplicate, whatever door it
+  // arrives by.
+  const fp = await claimFingerprint(profile.name, "create", address, {});
+  let gate;
+  try { gate = await storeReserve(env, profile.name, fp, "create", address); }
+  catch (e) { return refuse(e.message); }
+  if (gate.duplicate)
+    return refuse("duplicate creation refused: a genesis submission for this address already stands " +
+      gate.duplicate + " — a creation is issued once", { fingerprint: fp });
+  const db = gate.db;
+  const bumps = [];
+  if (!(await storeBump(db, profile.name, "creates", address, 1, CAPS.createPerAddressPerDay))) {
+    await storeRelease(db, fp, bumps, "creation cap reached");
+    return refuse("creation cap reached: 1 character per address per day");
+  }
+  bumps.push({ network: profile.name, scope: "creates", address, k: 1 });
+  if (!(await storeBump(db, profile.name, "issued", "", 1, CAPS.globalIssuancePerDay))) {
+    await storeRelease(db, fp, bumps, "global issuance cap reached");
+    return refuse("global daily issuance cap reached (" + CAPS.globalIssuancePerDay + "/day)");
+  }
+  bumps.push({ network: profile.name, scope: "issued", address: "", k: 1 });
+  let landed;
+  try { landed = await issueEntryPlain(profile, kp, address, record, [enrollMemo]); }
+  catch (e) {
+    if (isFinalIssuanceFailure(e))
+      await storeRelease(db, fp, bumps, "issuance failed finally: " + String(e.message || e).slice(0, 200));
+    else
+      await storeSetOutcome(db, fp, "unknown", { error: String(e.message || e).slice(0, 200) });
+    throw e;
+  }
+  await storeSetOutcome(db, fp, landed.pending ? "pending" : "issued",
+    { tx_hash: landed.tx_hash, ledger_index: landed.ledger_index || null });
   if (landed.pending) {
     // The submission stands on the ledger's queue. It is counted
     // against the caps now, so nothing can race it while its fate
@@ -876,9 +1095,6 @@ async function doClaimV13(env, body) {
     return refuse("claim requires player/address, seed, steps/inputs and result", {}, 400);
   if (claim.player !== session.address)
     return refuse("the claim's player is not the session's proven address");
-  rollDay();
-  if ((capState.claims.get(claim.player) || 0) >= CAPS.claimPerAddressPerDay)
-    return refuse("claim cap reached: " + CAPS.claimPerAddressPerDay + " verified claims per address per day");
 
   const raw = await fetchHouseTrail(profile, env, claim.player);
   if (raw.memoCount === 0) return refuse("no cartridge for this address");
@@ -939,7 +1155,28 @@ async function doClaimV13(env, body) {
     return refuse("replay mismatch", { claimed: claimedResult, replayed });
   }
 
-  capState.claims.set(claim.player, (capState.claims.get(claim.player) || 0) + 1);
+  // Durable gate (BG-R08 fix-now): the replay has verified, so now —
+  // before anything is submitted — reserve the claim's fingerprint
+  // and atomically bump the claim and global counters. An identical
+  // claim submitted again, by any session, is refused as a
+  // duplicate: a claim is issued once.
+  const fp = await claimFingerprint(profile.name, "claim", claim.player, {
+    seed: claim.seed, config: claim.config || null,
+    steps: await stepsDigest(claim.steps), result: claimedResult,
+  });
+  let gate;
+  try { gate = await storeReserve(env, profile.name, fp, "claim", claim.player); }
+  catch (e) { return refuse(e.message); }
+  if (gate.duplicate)
+    return refuse("duplicate claim refused: this exact claim already stands " +
+      gate.duplicate + " — a claim is issued once", { fingerprint: fp });
+  const db = gate.db;
+  const bumps = [];
+  if (!(await storeBump(db, profile.name, "claims", claim.player, 1, CAPS.claimPerAddressPerDay))) {
+    await storeRelease(db, fp, bumps, "claim cap reached");
+    return refuse("claim cap reached: " + CAPS.claimPerAddressPerDay + " verified claims per address per day");
+  }
+  bumps.push({ network: profile.name, scope: "claims", address: claim.player, k: 1 });
   // Settlement amendment (FORMAT E): ONE settlement entry per
   // accepted claim, carrying the verified totals in the E2 key
   // order; a claim whose total is zero issues no entries.
@@ -953,22 +1190,40 @@ async function doClaimV13(env, body) {
         boss_kills: replayed.whales_killed, boss: "The Whale", score: replayed.score,
         reds_killed: replayed.reds_killed, xp: xpTotal }, prev });
   }
-  if (capState.issued + newRecords.length > CAPS.globalIssuancePerDay)
+  if (newRecords.length &&
+      !(await storeBump(db, profile.name, "issued", "", newRecords.length, CAPS.globalIssuancePerDay))) {
+    await storeRelease(db, fp, bumps, "global issuance cap reached");
     return refuse("global daily issuance cap reached (" + CAPS.globalIssuancePerDay + "/day)");
+  }
+  if (newRecords.length)
+    bumps.push({ network: profile.name, scope: "issued", address: "", k: newRecords.length });
   let issued = [];
   if (newRecords.length) {
     let kp;
     try { kp = await houseKeypair(env, profile); }
-    catch (e) { return refuse(e.message); }
-    for (const rec of newRecords) {
-      const landedEntry = await issueEntryPlain(profile, kp, claim.player, rec);
-      issued.push(landedEntry);
-      // A queued entry holds the house sequence; later entries must
-      // not be submitted over it. Stop here and report pending.
-      if (landedEntry.pending) break;
+    catch (e) {
+      await storeRelease(db, fp, bumps, "house key unavailable: " + String(e.message || e).slice(0, 200));
+      return refuse(e.message);
     }
-    capState.issued += issued.length;
+    try {
+      for (const rec of newRecords) {
+        const landedEntry = await issueEntryPlain(profile, kp, claim.player, rec);
+        issued.push(landedEntry);
+        // A queued entry holds the house sequence; later entries must
+        // not be submitted over it. Stop here and report pending.
+        if (landedEntry.pending) break;
+      }
+    } catch (e) {
+      if (isFinalIssuanceFailure(e))
+        await storeRelease(db, fp, bumps, "issuance failed finally: " + String(e.message || e).slice(0, 200));
+      else
+        await storeSetOutcome(db, fp, "unknown", { error: String(e.message || e).slice(0, 200) });
+      throw e;
+    }
   }
+  await storeSetOutcome(db, fp,
+    issued.some((i) => i.pending) ? "pending" : (issued.length ? "issued" : "verified"),
+    { tx: issued.map((i) => i.tx_hash), xp: xpTotal });
   const anyPending = issued.some((i) => i.pending);
   console.log(JSON.stringify({ event: "claim", door: "signin-v1.3", network: profile.name,
     player: claim.player, basis: "signin-session",
@@ -1027,11 +1282,6 @@ async function doCreate(env, body) {
   let cred;
   try { cred = await verifyCredential(env, profile, address, body); }
   catch (e) { return refuse(e.message); }
-  rollDay();
-  if ((capState.creates.get(address) || 0) >= CAPS.createPerAddressPerDay)
-    return refuse("creation cap reached: 1 character per address per day");
-  if (capState.issued >= CAPS.globalIssuancePerDay)
-    return refuse("global daily issuance cap reached (" + CAPS.globalIssuancePerDay + "/day)");
 
   // A character that already has a trail is not re-created.
   const existing = await fetchTrail(profile, address, cred.key).catch(() => null);
@@ -1054,9 +1304,40 @@ async function doCreate(env, body) {
   let kp;
   try { kp = await houseKeypair(env, profile); }
   catch (e) { return refuse(e.message); }
-  const landed = await issueEntry(profile, kp, address, cred.key, record);
-  capState.creates.set(address, (capState.creates.get(address) || 0) + 1);
-  capState.issued += 1;
+  // Durable gate (BG-R08 fix-now): as on the v1.3 door — reserve
+  // the creation fingerprint and bump both counters atomically
+  // before submission; a second creation for the address is a
+  // duplicate, whatever door it arrives by.
+  const fp = await claimFingerprint(profile.name, "create", address, {});
+  let gate;
+  try { gate = await storeReserve(env, profile.name, fp, "create", address); }
+  catch (e) { return refuse(e.message); }
+  if (gate.duplicate)
+    return refuse("duplicate creation refused: a genesis submission for this address already stands " +
+      gate.duplicate + " — a creation is issued once", { fingerprint: fp });
+  const db = gate.db;
+  const bumps = [];
+  if (!(await storeBump(db, profile.name, "creates", address, 1, CAPS.createPerAddressPerDay))) {
+    await storeRelease(db, fp, bumps, "creation cap reached");
+    return refuse("creation cap reached: 1 character per address per day");
+  }
+  bumps.push({ network: profile.name, scope: "creates", address, k: 1 });
+  if (!(await storeBump(db, profile.name, "issued", "", 1, CAPS.globalIssuancePerDay))) {
+    await storeRelease(db, fp, bumps, "global issuance cap reached");
+    return refuse("global daily issuance cap reached (" + CAPS.globalIssuancePerDay + "/day)");
+  }
+  bumps.push({ network: profile.name, scope: "issued", address: "", k: 1 });
+  let landed;
+  try { landed = await issueEntry(profile, kp, address, cred.key, record); }
+  catch (e) {
+    if (isFinalIssuanceFailure(e))
+      await storeRelease(db, fp, bumps, "issuance failed finally: " + String(e.message || e).slice(0, 200));
+    else
+      await storeSetOutcome(db, fp, "unknown", { error: String(e.message || e).slice(0, 200) });
+    throw e;
+  }
+  await storeSetOutcome(db, fp, landed.pending ? "pending" : "issued",
+    { tx_hash: landed.tx_hash, ledger_index: landed.ledger_index || null });
   if (landed.pending) {
     console.log(JSON.stringify({ event: "create-pending", network: profile.name, player: address,
       basis: cred.basis, tx_hash: landed.tx_hash }));
@@ -1093,9 +1374,6 @@ async function doClaim(env, body) {
   let cred;
   try { cred = await verifyCredential(env, profile, claim.player, body); }
   catch (e) { return refuse(e.message); }
-  rollDay();
-  if ((capState.claims.get(claim.player) || 0) >= CAPS.claimPerAddressPerDay)
-    return refuse("claim cap reached: " + CAPS.claimPerAddressPerDay + " verified claims per address per day");
 
   let trail;
   try { trail = await fetchTrail(profile, claim.player, cred.key); }
@@ -1156,7 +1434,27 @@ async function doClaim(env, body) {
     return refuse("replay mismatch", { claimed: claimedResult, replayed });
   }
 
-  capState.claims.set(claim.player, (capState.claims.get(claim.player) || 0) + 1);
+  // Durable gate (BG-R08 fix-now): as on the v1.3 door — the
+  // replay has verified; reserve the claim fingerprint and bump
+  // both counters atomically before submission. An identical claim
+  // is issued once.
+  const fp = await claimFingerprint(profile.name, "claim", claim.player, {
+    seed: claim.seed, config: claim.config || null,
+    steps: await stepsDigest(claim.steps), result: claimedResult,
+  });
+  let gate;
+  try { gate = await storeReserve(env, profile.name, fp, "claim", claim.player); }
+  catch (e) { return refuse(e.message); }
+  if (gate.duplicate)
+    return refuse("duplicate claim refused: this exact claim already stands " +
+      gate.duplicate + " — a claim is issued once", { fingerprint: fp });
+  const db = gate.db;
+  const bumps = [];
+  if (!(await storeBump(db, profile.name, "claims", claim.player, 1, CAPS.claimPerAddressPerDay))) {
+    await storeRelease(db, fp, bumps, "claim cap reached");
+    return refuse("claim cap reached: " + CAPS.claimPerAddressPerDay + " verified claims per address per day");
+  }
+  bumps.push({ network: profile.name, scope: "claims", address: claim.player, k: 1 });
   // Settlement amendment (FORMAT E): ONE settlement entry per
   // accepted claim, carrying the verified totals in the E2 key
   // order; a claim whose total is zero issues no entries.
@@ -1170,22 +1468,40 @@ async function doClaim(env, body) {
         boss_kills: replayed.whales_killed, boss: "The Whale", score: replayed.score,
         reds_killed: replayed.reds_killed, xp: xpTotal }, prev });
   }
-  if (capState.issued + newRecords.length > CAPS.globalIssuancePerDay)
+  if (newRecords.length &&
+      !(await storeBump(db, profile.name, "issued", "", newRecords.length, CAPS.globalIssuancePerDay))) {
+    await storeRelease(db, fp, bumps, "global issuance cap reached");
     return refuse("global daily issuance cap reached (" + CAPS.globalIssuancePerDay + "/day)");
+  }
+  if (newRecords.length)
+    bumps.push({ network: profile.name, scope: "issued", address: "", k: newRecords.length });
   let issued = [];
   if (newRecords.length) {
     let kp;
     try { kp = await houseKeypair(env, profile); }
-    catch (e) { return refuse(e.message); }
-    for (const rec of newRecords) {
-      const landedEntry = await issueEntry(profile, kp, claim.player, cred.key, rec);
-      issued.push(landedEntry);
-      // A queued entry holds the house sequence; later entries must
-      // not be submitted over it. Stop here and report pending.
-      if (landedEntry.pending) break;
+    catch (e) {
+      await storeRelease(db, fp, bumps, "house key unavailable: " + String(e.message || e).slice(0, 200));
+      return refuse(e.message);
     }
-    capState.issued += issued.length;
+    try {
+      for (const rec of newRecords) {
+        const landedEntry = await issueEntry(profile, kp, claim.player, cred.key, rec);
+        issued.push(landedEntry);
+        // A queued entry holds the house sequence; later entries must
+        // not be submitted over it. Stop here and report pending.
+        if (landedEntry.pending) break;
+      }
+    } catch (e) {
+      if (isFinalIssuanceFailure(e))
+        await storeRelease(db, fp, bumps, "issuance failed finally: " + String(e.message || e).slice(0, 200));
+      else
+        await storeSetOutcome(db, fp, "unknown", { error: String(e.message || e).slice(0, 200) });
+      throw e;
+    }
   }
+  await storeSetOutcome(db, fp,
+    issued.some((i) => i.pending) ? "pending" : (issued.length ? "issued" : "verified"),
+    { tx: issued.map((i) => i.tx_hash), xp: xpTotal });
   const anyPending = issued.some((i) => i.pending);
   console.log(JSON.stringify({ event: "claim", network: profile.name, player: claim.player,
     basis: cred.basis, verdict: anyPending ? "pending" : (issued.length ? "issued" : "verified-no-rewards"),
@@ -1230,8 +1546,30 @@ async function mainnetChecks(env) {
       note: "no mainnet house account exists yet — creating/funding one is a go-live step, not prep; nothing was spent",
     };
   }
-  out.checks.issuance = "mainnet issuance is live-shaped: the house seed is configured as a Worker secret; issuance lands once the external 25 XRP float funds the house account";
+  out.checks.issuance = "mainnet issuance is live: the house seed is configured as a Worker secret and the house account is funded (3 XRP, 2026-12-26, against a 25 XRP recommendation)";
   return out;
+}
+
+// Read-only view of the issuance controls for the service root:
+// which store backs them, and whether issuance stands suspended per
+// network. Reports ERROR rather than guessing when the store cannot
+// be read (issuance itself fails closed in that state).
+async function controlsSummary(env) {
+  try {
+    const db = await ensureStore(env);
+    if (!db) return { store: "UNBOUND — issuance refuses (fail-closed)", suspended: null };
+    return {
+      store: "d1:bloodcart-house-store (durable fingerprints, counters, suspension)",
+      suspended: {
+        mainnet: await isSuspended(env, "mainnet"),
+        testnet: await isSuspended(env, "testnet"),
+      },
+      day_utc: utcDay(),
+    };
+  } catch (e) {
+    return { store: "ERROR — issuance refuses (fail-closed)",
+      error: String(e && e.message || e).slice(0, 200) };
+  }
 }
 
 async function handleRequest(req, env) {
@@ -1249,6 +1587,7 @@ async function handleRequest(req, env) {
           active: active.name,
         },
         caps: CAPS,
+        controls: await controlsSummary(env),
         endpoints: ["POST /create", "POST /claim", "GET /checks/mainnet",
           "POST /signin/start", "GET /signin/status", "GET /sheet"],
       });
@@ -1261,14 +1600,24 @@ async function handleRequest(req, env) {
       return await doSigninStatus(env, url);
     if (req.method === "GET" && url.pathname === "/sheet")
       return await doSheet(env, url);
-    if (req.method === "POST" && url.pathname === "/create") {
+    if (req.method === "POST" && (url.pathname === "/create" || url.pathname === "/claim")) {
       const body = await req.json();
+      const profile = activeProfile(env, body.network);
+      // Emergency issuance suspension (BG-R08 fix-now): a durable
+      // per-network flag in the store, flipped out-of-band by an
+      // operator store write (house-worker/set_suspension.py) —
+      // never by an in-band endpoint, and never via the signing
+      // path. Checked before any credential or issuance work; read
+      // paths (/sheet, /signin, /checks) are never gated by it.
+      if (await isSuspended(env, profile.name))
+        return refuse("issuance is suspended for " + profile.name +
+          " (emergency suspension in effect) — creation and claims are refused; sheets still read",
+          { suspended: true, network: profile.name }, 503);
       // FORMAT v1.3: a house session is the front-door credential.
-      if (body.session) return await doCreateV13(env, body);
-      return await doCreate(env, body);
-    }
-    if (req.method === "POST" && url.pathname === "/claim") {
-      const body = await req.json();
+      if (url.pathname === "/create") {
+        if (body.session) return await doCreateV13(env, body);
+        return await doCreate(env, body);
+      }
       if (body.session) return await doClaimV13(env, body);
       return await doClaim(env, body);
     }

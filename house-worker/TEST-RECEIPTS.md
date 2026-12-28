@@ -15,11 +15,12 @@ No seed, player signature, or cartridge key appears in this file.
 | Profile | Node | House account | Seed |
 |---|---|---|---|
 | mainnet (primary, active default) | https://s1.ripple.com:51234 | r4M9sHutau1nnSVcHAPp46paPLhZ3Usknx | Worker secret HOUSE_SEED_MAINNET (verified locally to derive exactly this address; value never printed) |
-| testnet (rehearsal) | https://s.altnet.rippletest.net:51234 | rP9DsEu5A68q9NDNvazjpjiNVv7PYUJzqB | Worker secret HOUSE_SEED_TESTNET |
+| testnet (rehearsal) | https://s.altnet.rippletest.net:51234 | rJYNTD9rKXXVEkSDYgJCjz4FSfGugESgT5 (rotated 2026-12-27; the first house, rP9DsEu5A68q9NDNvazjpjiNVv7PYUJzqB, stands in previousHouseAddresses — see the rotation wall below) | Worker secret HOUSE_SEED_TESTNET + mode-600 lab custody file house-testnet.json |
 
 A request selects its profile with an optional `"network"` field; the
 deployment default (NETWORK binding) is **mainnet** after the go-live
-flip. Caps (in-memory per isolate, UTC day — beta shape):
+flip. Caps (durable D1 store since 2026-12-27 — the package B wall
+below; before that date they were in-memory per isolate):
 
 - create: **1 per address per day**
 - claim: **10 verified claims per address per day**
@@ -590,3 +591,94 @@ GET /sheet for Terramike derives the standing sheet above
 under the deployed code. No mainnet claim, creation, or write
 of any kind ran in this build; Mike's next claim is the
 tap-through and should land as one settlement entry.
+
+## House engineering controls — Milestone 1 package B (2026-12-27)
+
+The BG-R08 fix-now five, built and proven the same day. Design
+record: the book's strategy/HOUSE-CONTROLS-2026-12-27.md. All
+issuance proofs ran on the testnet profile; mainnet received the
+deploy, read verification, and a no-op suspension toggle only —
+zero mainnet issuance, float unchanged across the whole build
+(1,994,152 drops, sequence 109256115, read before and after).
+
+Rollback first (post-F09 rules): the live modules were fetched
+from the deployment and proven byte-identical to this repo's src
+at HEAD 336a67d (worker.js 63,388 B sha256 3c77be0d…, xrpl.js
+40945a02…, game.wasm 48,027 B a9a43633…), then saved read-only to
+rollbacks/2026-12-27-pre-house-controls/ with SHA256SUMS.txt.
+
+The store: D1 database bloodcart-house-store
+(f9953daf-f947-4d03-b260-8d7926cf49ed), bound as HOUSE_STORE.
+Tables: claims (fingerprint PK), counters, flags, meta. The store
+epoch — the moment counters begin — is 2026-12-28T01:44:54.912Z.
+
+Test player: Controlproof (Mage), rLPPRBjeUZALSxauG4PWEfF7jHw33nnXmF,
+faucet-funded in the lab, created through the worker legacy door
+under the new build: genesis tx
+781E515FDA645FEC3014FBFC5F892693199547D24816F566E35B1435154B5400,
+ledger 851374 (Ember; STR 7 / DEX 7 / VIT 8 / INT 16 / WIS 12 /
+LUK 9). Claim payloads were computed locally with
+tools/claimcheck.mjs from a recorded step log under that config.
+
+1. **Duplicate prevention.** Claim A (seed 13466399; score 192,
+   waves 2, reds 12; 20 XP) issued: settlement tx
+   ED87FECD0B939167D925119689CA32C35ED432A782B2C4794CA605E0ABB0B555,
+   ledger 851381. The identical body resubmitted: refused —
+   "duplicate claim refused: this exact claim already stands
+   issued", fingerprint
+   6708a13856519698297e7bbe7f7d26975cccaaa8e773960c26da32d80706a583.
+   The trail held exactly 2 entries (genesis + one settlement).
+2. **Suspension, both directions.** set_suspension.py --network
+   testnet --on: claim and create both refused HTTP 503 with the
+   suspended state; /sheet read normally. --off: claim B (seed 42;
+   score 30, waves 1, greens 6; 22 XP) issued, settlement tx
+   EBEACD448861693F7F4DB3D2A280E1F9DA457EB5F0E43C9D98DE1B76A14DF4C8,
+   ledger 851398.
+3. **Durability across redeploy.** The Worker was redeployed
+   mid-sequence; claim A resubmitted afterwards was still refused
+   as the same duplicate (same fingerprint). Counters and
+   fingerprints live in D1, not in the isolate.
+4. **Accounting read-back.** read_accounting.py --network testnet:
+   claims 2, creates 1, issued (global) 3; claims table 3 rows
+   issued; trail entries on the UTC day at/after the store epoch
+   3 — RECONCILE issued: store = 3, trail = 3 -> MATCH.
+5. **Rotation rehearsal (ROTATION.md).** Precondition finding:
+   no lab custody file existed for the outgoing testnet house —
+   its seed stood only as the Worker secret (write-only), so the
+   rehearsal took the procedure's settle-on-new-account leg.
+   New house rJYNTD9rKXXVEkSDYgJCjz4FSfGugESgT5 stood up at the
+   faucet (funding tx
+   3859F1334B5C95E989C7A75249ADF62F71286358543484F1AB3F7ED5AFE13ECA,
+   100 XRP), custody file written mode 600 BEFORE first use,
+   secret set via set_house_seed.py (name + length only), door
+   moved in code (old address to previousHouseAddresses),
+   redeployed. Proofs: Doorprobe's sheet (issued by the old
+   house) derived unchanged — 340 XP, level 3, 6 events; claim C
+   (seed 777001; score 84, waves 1, greens 5; 20 XP) issued from
+   the NEW house — settlement tx
+   79C158CB0342E098179974800028AB7D8AB7107A359B8AE073DADBF07B0E04F7,
+   ledger 851447, Account verified on-ledger as the new house;
+   accounting reconciled again across both houses (store 4,
+   trail 4, MATCH). The rehearsal settles on the new account:
+   rotate-back is impossible (the old seed exists nowhere), and
+   the old account's faucet funds are stranded — the exact loss
+   shape the procedure's custody-first step now prevents.
+   Mainnet keys were not touched.
+6. **Mainnet verification.** Root endpoint carries the controls
+   block (store named, suspended false/false). Terramike /sheet
+   unchanged and correct (3168 XP, level 10, 57 events, stats
+   identical). Suspension toggled ON: /create refused 503
+   suspended; /sheet read fine; toggled OFF and confirmed OFF at
+   the root endpoint. read_accounting.py --network mainnet:
+   store 0, trail 0, MATCH. All pre-existing bindings intact
+   (both house seeds, SESSION_SECRET, XAMAN_API_KEY,
+   XAMAN_API_SECRET, NETWORK, REFUSAL_LOG) alongside HOUSE_STORE.
+
+Preservation item: the saved-claim replay pair (and the duplicate
+submission pair ahead of it) was extracted from the bloodcart-
+refusals KV ring — exactly 3 records, all 2026-12-26, all the
+mainnet Terramike address — into tests/fixtures/
+saved-claim-replay-2026-12-26.json with tests/fixtures/README.md.
+Digest-only, as held (the step logs themselves were never
+stored). The debug remains PARKED under Mike's 2026-12-26
+ruling; it was not run.

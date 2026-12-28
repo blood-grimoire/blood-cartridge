@@ -54,6 +54,63 @@ def multipart(fields, files):
     return buf.getvalue(), f"multipart/form-data; boundary={b}"
 
 KV_TITLE = "bloodcart-refusals"
+D1_NAME = "bloodcart-house-store"
+
+# The durable issuance store's schema (BG-R08 fix-now five,
+# 2026-12-27). Kept in step with STORE_SCHEMA in src/worker.js —
+# the Worker also ensures it lazily (CREATE TABLE IF NOT EXISTS),
+# so applying it here is belt and braces, and this copy is the one
+# an operator can read without opening the Worker source.
+D1_SCHEMA = [
+    """CREATE TABLE IF NOT EXISTS claims (
+         fingerprint TEXT PRIMARY KEY,
+         network TEXT NOT NULL, kind TEXT NOT NULL, address TEXT NOT NULL,
+         day TEXT NOT NULL, status TEXT NOT NULL, detail TEXT,
+         created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS counters (
+         network TEXT NOT NULL, day TEXT NOT NULL, scope TEXT NOT NULL,
+         address TEXT NOT NULL, n INTEGER NOT NULL,
+         PRIMARY KEY (network, day, scope, address))""",
+    """CREATE TABLE IF NOT EXISTS flags (
+         network TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL,
+         updated_at TEXT NOT NULL, PRIMARY KEY (network, name))""",
+    """CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)""",
+]
+
+def d1_query(aid, db_id, sql, params=None):
+    body = {"sql": sql}
+    if params is not None:
+        body["params"] = params
+    return api("POST", f"/accounts/{aid}/d1/database/{db_id}/query",
+               json.dumps(body).encode())
+
+def ensure_d1_database(aid):
+    """The durable issuance store (BG-R08 fix-now five): find the D1
+    database by name, create it on a --write deploy when missing, and
+    apply the schema. Returns its id, or None when it does not exist
+    and this run may not create it (the Worker then refuses issuance,
+    fail-closed — it never falls back to in-memory state)."""
+    res = api("GET", f"/accounts/{aid}/d1/database?per_page=100")
+    db_id = None
+    for db in res.get("result") or []:
+        if db.get("name") == D1_NAME:
+            db_id = db.get("uuid") or db.get("id")
+    if not db_id:
+        if not WRITE:
+            print("D1 database", D1_NAME, "not found; not creating without --write")
+            return None
+        res = api("POST", f"/accounts/{aid}/d1/database",
+                  json.dumps({"name": D1_NAME}).encode())
+        db = res.get("result") or {}
+        db_id = db.get("uuid") or db.get("id")
+        print("D1 database created:", D1_NAME, db_id)
+    if WRITE and db_id:
+        for sql in D1_SCHEMA:
+            out = d1_query(aid, db_id, sql)
+            if not out.get("success"):
+                raise SystemExit(f"D1 schema apply failed: {json.dumps(out)[:800]}")
+        print("D1 schema applied to", D1_NAME)
+    return db_id
 
 def ensure_kv_namespace(aid):
     """The refusal log's KV namespace (FORMAT D): find it by title,
@@ -98,6 +155,10 @@ def main():
         bindings.append({"name": "REFUSAL_LOG", "type": "kv_namespace",
                          "namespace_id": kv_id})
         print("REFUSAL_LOG bound to KV namespace", KV_TITLE, kv_id)
+    d1_id = ensure_d1_database(aid)
+    if d1_id:
+        bindings.append({"name": "HOUSE_STORE", "type": "d1", "id": d1_id})
+        print("HOUSE_STORE bound to D1 database", D1_NAME, d1_id)
     meta = json.dumps({
         "main_module": "worker.js",
         "compatibility_date": "2025-01-01",

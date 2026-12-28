@@ -88,16 +88,63 @@ verification basis ("message-signature" / "template-tx").
   `game.wasm` bundle module (Cloudflare forbids runtime Wasm
   compilation from bytes).
 - `deploy.py` — Cloudflare upload (surrogate-auth pattern), NETWORK
-  binding, workers.dev enablement, optional `--route` for
+  binding, the `HOUSE_STORE` D1 binding (database found or created,
+  schema applied), workers.dev enablement, optional `--route` for
   house.bloodgrimoire.com.
+- `set_suspension.py` — the emergency issuance suspension flag
+  (per network, in the D1 store; `--on`/`--off`, `--write` to apply).
+- `set_house_seed.py` — set a house Worker secret from its lab
+  custody file (prints name and length only). See ROTATION.md.
+- `read_accounting.py` — the durable counters + trail reconciliation
+  read-back.
+- `ROTATION.md` — the signing-key recovery/rotation procedure.
+- `rollbacks/` — pre-deploy rollback snapshots of the live Worker
+  modules (immutable, digest-listed; saved before any deploy that
+  changes issuance behavior).
 
 ## Secrets
 
 House seeds exist only as Worker secrets (`HOUSE_SEED_TESTNET`,
 `HOUSE_SEED_MAINNET`), set through the Cloudflare API from their lab
-files. They are never printed, committed, or logged. Beta shape: cap
-state is in-memory per isolate; the Bloodlock judge is the production
-shape for anything of value.
+files. They are never printed, committed, or logged. Custody is
+two-place by design — the Worker secret plus a mode-600 lab custody
+file — and recovery/rotation follows [ROTATION.md](ROTATION.md)
+(written and rehearsed on testnet 2026-12-27).
+
+## Issuance controls (2026-12-27 — the BG-R08 fix-now five)
+
+Caps, duplicate prevention, accounting, and emergency suspension
+live in a durable D1 store (`HOUSE_STORE` binding, database
+`bloodcart-house-store`), not in isolate memory:
+
+- **Caps** — 1 creation per address per day, 10 verified claims per
+  address per day, 200 issued entries per day globally; day boundary
+  UTC. Check-and-increment is one conditional D1 statement per
+  counter; a failed increment changes nothing.
+- **Duplicate prevention** — every create/claim carries a SHA-256
+  fingerprint (network, kind, address, and the claim's own content)
+  recorded in the store *before* issuance; an identical resubmission
+  is refused as a duplicate and never issues twice. The ledger trail
+  remains the ultimate backstop: sheets derive from it alone, and
+  `read_accounting.py` reconciles the store's counters against it.
+- **Suspension** — a per-network flag in the store, flipped by
+  `set_suspension.py` (Cloudflare-account authenticated; there is
+  deliberately no in-band admin endpoint). While set, `/create` and
+  `/claim` refuse with a suspended state; `/sheet` and every read
+  path are unaffected. Default OFF.
+- **Accounting** — `read_accounting.py` prints the day's counters,
+  the fingerprint outcomes, and a trail reconciliation
+  (store vs trail, MATCH/MISMATCH).
+
+The one piece of anti-abuse state still in memory is the sign-in
+start window (`signinStarts`) — it rate-limits Xaman sign-in starts,
+not issuance, and resets harmlessly on isolate restart. Residual,
+stated plainly in the source: the issuance gate is a sequence of
+atomic statements, not one transaction spanning the ledger
+submission; a crash mid-gate can leave a claim reserved-but-unissued,
+which fails toward not paying, and releasing such a reservation is
+a manual ops act on the store. The store failing or unbound refuses
+issuance outright — there is no in-memory fallback.
 
 The v1.3 door adds three more Worker secrets, set by
 `set_secrets.py` from their lab files: `XAMAN_API_KEY` and
